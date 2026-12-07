@@ -5,6 +5,7 @@ pub mod client;
 pub mod commands;
 pub mod image_build;
 pub mod mcp;
+pub mod mcp_hub;
 pub mod mcp_tools;
 pub mod oci;
 pub mod output;

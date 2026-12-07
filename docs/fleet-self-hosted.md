@@ -225,3 +225,21 @@ pumice-hub \
 - **Native TLS & mTLS**: `--tls-cert` + `--tls-key` enable HTTPS + `wss://` on `--bind`; adding `--tls-client-ca` enforces mutual TLS against that CA bundle (loopback or reverse-proxy setups without client certs omit `--tls-client-ca`).
 - **Prometheus & fleet metrics**: `--metrics-bind` serves unauthenticated Prometheus `0.0.4` gauges and counters (`pumice_hub_hosts_total`, `pumice_hub_hosts_tunnel_connected`, `pumice_hub_hosts_artifact_store_configured`, `pumice_hub_leases_created_total`, `pumice_hub_tunnels_events_total`, `pumice_hub_cache_hydrations_total`, `pumice_hub_oidc_verifications_total`) at `GET /metrics` (loopback-only unless `--allow-remote`). Fleet admins can also scrape `GET /v1/fleet/metrics` on the authenticated control plane.
 - **Structured audit logs**: Control-plane security and lifecycle events (host enrollment/drain/removal, lease create/release/reap, tunnel connect/reject/disconnect, OIDC verification denials) log under tracing target `pumice_hub::audit` without leaking bearer tokens or secrets.
+
+## 10. Streaming Tunnel Proxy & Fleet MCP (`pumice mcp --hub`)
+
+- **Streaming reverse-proxy responses**: `pumice-tunnel` (`ResponseStart`, `ResponseChunk`, `ResponseEnd`, `Cancel` binary frames) and `pumice-hub`'s lease proxy stream `POST /v1/fleet/leases/{id}/proxy/v1/sandboxes/{id}/run/stream` (`application/x-ndjson`) and `text/event-stream` responses incrementally across both `tunnel://` and direct hosts without full-body buffering. Downstream client disconnects propagate `TunnelMessage::Cancel` upstream to abort in-flight host execution.
+- **Fleet MCP stdio bridge**: Agents and IDEs can connect directly through `pumice-hub` instead of targeting a single `pumiced` host:
+
+```bash
+# Acquire an ephemeral PROXY lease (allow_mcp=true), bridge stdio MCP JSON-RPC, and release on EOF
+pumice mcp --hub https://hub.example:8444 --hub-token "$PUMICE_HUB_TOKEN" --label tier=untrusted-pr
+
+# Or attach to an existing running Hub lease (not released on disconnect)
+pumice mcp --hub https://hub.example:8444 --hub-token "$PUMICE_HUB_TOKEN" --lease-id ls_01abc...
+
+# Generate ready-to-paste client config for Claude Code / Cursor / Codex
+pumice mcp config --hub https://hub.example:8444 --label tier=untrusted-pr --client claude-code
+```
+
+Use `--keep-lease` to retain an auto-created ephemeral lease after the MCP session exits.

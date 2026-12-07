@@ -8,14 +8,20 @@ use serde::{Deserialize, Serialize};
 pub const TUNNEL_PROTOCOL_VERSION: u8 = 1;
 /// Maximum HTTP metadata JSON block size (256 KiB).
 pub const MAX_TUNNEL_META_BYTES: usize = 256 * 1024;
-/// Maximum HTTP body payload forwarded in one tunnel frame (64 MiB).
+/// Maximum HTTP body payload forwarded in one unary tunnel frame (64 MiB).
 pub const MAX_TUNNEL_BODY_BYTES: usize = 64 * 1024 * 1024;
+/// Maximum payload bytes carried in a single streaming `ResponseChunk` frame (1 MiB).
+pub const MAX_TUNNEL_STREAM_CHUNK_BYTES: usize = 1024 * 1024;
 /// Header size `[ver:1][kind:1][req_id:8][meta_len:4]`.
 const FRAME_HEADER_LEN: usize = 1 + 1 + 8 + 4;
 
 const KIND_REQUEST: u8 = 1;
 const KIND_RESPONSE: u8 = 2;
 const KIND_ERROR: u8 = 3;
+const KIND_RESPONSE_START: u8 = 4;
+const KIND_RESPONSE_CHUNK: u8 = 5;
+const KIND_RESPONSE_END: u8 = 6;
+const KIND_CANCEL: u8 = 7;
 
 /// Serialized HTTP request metadata carried over a multiplexed tunnel stream.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,6 +57,20 @@ pub enum TunnelMessage {
         request_id: u64,
         message: String,
     },
+    ResponseStart {
+        request_id: u64,
+        meta: TunnelResponseMeta,
+    },
+    ResponseChunk {
+        request_id: u64,
+        data: Bytes,
+    },
+    ResponseEnd {
+        request_id: u64,
+    },
+    Cancel {
+        request_id: u64,
+    },
 }
 
 /// Encode a [`TunnelMessage`] into the canonical versioned binary envelope.
@@ -83,6 +103,25 @@ pub fn encode_message(msg: &TunnelMessage) -> Result<Bytes> {
             request_id,
             message,
         } => (KIND_ERROR, *request_id, message.as_bytes().to_vec(), &[]),
+        TunnelMessage::ResponseStart { request_id, meta } => (
+            KIND_RESPONSE_START,
+            *request_id,
+            serde_json::to_vec(meta)?,
+            &[],
+        ),
+        TunnelMessage::ResponseChunk { request_id, data } => {
+            if data.len() > MAX_TUNNEL_STREAM_CHUNK_BYTES {
+                bail!(
+                    "tunnel stream chunk {} exceeds {MAX_TUNNEL_STREAM_CHUNK_BYTES} bytes",
+                    data.len()
+                );
+            }
+            (KIND_RESPONSE_CHUNK, *request_id, Vec::new(), data.as_ref())
+        }
+        TunnelMessage::ResponseEnd { request_id } => {
+            (KIND_RESPONSE_END, *request_id, Vec::new(), &[])
+        }
+        TunnelMessage::Cancel { request_id } => (KIND_CANCEL, *request_id, Vec::new(), &[]),
     };
 
     if meta_bytes.len() > MAX_TUNNEL_META_BYTES {
@@ -176,6 +215,40 @@ pub fn decode_message(buf: Bytes) -> Result<TunnelMessage> {
                 message,
             })
         }
+        KIND_RESPONSE_START => {
+            if !body.is_empty() {
+                bail!("tunnel ResponseStart frame must not carry body bytes");
+            }
+            let meta: TunnelResponseMeta = serde_json::from_slice(meta_slice)?;
+            Ok(TunnelMessage::ResponseStart { request_id, meta })
+        }
+        KIND_RESPONSE_CHUNK => {
+            if !meta_slice.is_empty() {
+                bail!("tunnel ResponseChunk frame must have empty metadata");
+            }
+            if body.len() > MAX_TUNNEL_STREAM_CHUNK_BYTES {
+                bail!(
+                    "tunnel ResponseChunk length {} exceeds limit {MAX_TUNNEL_STREAM_CHUNK_BYTES}",
+                    body.len()
+                );
+            }
+            Ok(TunnelMessage::ResponseChunk {
+                request_id,
+                data: body,
+            })
+        }
+        KIND_RESPONSE_END => {
+            if !meta_slice.is_empty() || !body.is_empty() {
+                bail!("tunnel ResponseEnd frame must have empty metadata and body");
+            }
+            Ok(TunnelMessage::ResponseEnd { request_id })
+        }
+        KIND_CANCEL => {
+            if !meta_slice.is_empty() || !body.is_empty() {
+                bail!("tunnel Cancel frame must have empty metadata and body");
+            }
+            Ok(TunnelMessage::Cancel { request_id })
+        }
         other => bail!("unknown tunnel frame kind {other}"),
     }
 }
@@ -239,5 +312,38 @@ mod tests {
                 .to_string()
                 .contains("unsupported tunnel protocol version")
         );
+    }
+
+    #[test]
+    fn roundtrips_streaming_and_cancel_frames() {
+        let frames = [
+            TunnelMessage::ResponseStart {
+                request_id: 7,
+                meta: TunnelResponseMeta {
+                    status: 200,
+                    headers: vec![(
+                        "content-type".to_owned(),
+                        "application/x-ndjson; charset=utf-8".to_owned(),
+                    )],
+                },
+            },
+            TunnelMessage::ResponseChunk {
+                request_id: 7,
+                data: Bytes::from_static(b"{\"type\":\"stdout\",\"data\":\"hi\"}\n"),
+            },
+            TunnelMessage::ResponseEnd { request_id: 7 },
+            TunnelMessage::Cancel { request_id: 7 },
+        ];
+        for msg in frames {
+            let encoded = encode_message(&msg).expect("encode stream msg");
+            assert_eq!(decode_message(encoded).expect("decode stream msg"), msg);
+        }
+
+        let oversize = TunnelMessage::ResponseChunk {
+            request_id: 8,
+            data: Bytes::from(vec![0_u8; MAX_TUNNEL_STREAM_CHUNK_BYTES + 1]),
+        };
+        let err = encode_message(&oversize).expect_err("oversize chunk must fail");
+        assert!(err.to_string().contains("exceeds"));
     }
 }

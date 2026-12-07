@@ -1,13 +1,14 @@
 //! Outbound WebSocket NAT reverse tunnel agent for `pumiced` connecting to `pumice-hub`.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use axum::Router;
-use axum::body::Body;
+use axum::body::{Body, HttpBody as _};
 use bytes::Bytes;
 use http::header::{
     CONNECTION, CONTENT_TYPE, HOST, SEC_WEBSOCKET_ACCEPT, SEC_WEBSOCKET_KEY, SEC_WEBSOCKET_VERSION,
@@ -18,8 +19,9 @@ use http_body_util::{BodyExt, Empty};
 use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
 use pumice_tunnel::{
-    MAX_TUNNEL_BODY_BYTES, TunnelMessage, TunnelResponseMeta, WsOpcode, compute_ws_accept,
-    decode_message, encode_message, generate_ws_key, read_ws_frame, write_ws_frame,
+    MAX_TUNNEL_BODY_BYTES, MAX_TUNNEL_STREAM_CHUNK_BYTES, TunnelMessage, TunnelResponseMeta,
+    WsOpcode, compute_ws_accept, decode_message, encode_message, generate_ws_key, read_ws_frame,
+    write_ws_frame,
 };
 use rustls::crypto::aws_lc_rs::default_provider;
 use rustls::{ClientConfig, RootCertStore};
@@ -27,7 +29,7 @@ use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, ServerName};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
-use tokio::sync::{Semaphore, mpsc, watch};
+use tokio::sync::{Semaphore, mpsc, oneshot, watch};
 use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
 use tower::ServiceExt;
@@ -320,6 +322,7 @@ async fn connect_and_serve(
     let io = TokioIo::new(upgraded);
     let (mut reader, mut writer) = tokio::io::split(io);
     let (outbound_tx, mut outbound_rx) = mpsc::channel::<Bytes>(OUTBOUND_QUEUE_DEPTH);
+    let cancel_map: CancelMap = Arc::new(Mutex::new(HashMap::new()));
     let semaphore = Arc::new(Semaphore::new(config.max_concurrent_requests.max(1)));
     let mut ping_tick = tokio::time::interval(config.ping_interval);
     ping_tick.reset();
@@ -331,30 +334,46 @@ async fn connect_and_serve(
                     Ok(Some(frame)) => match frame.opcode {
                         WsOpcode::Binary => {
                             let msg = decode_message(frame.payload)?;
-                            if let TunnelMessage::Request { request_id, meta, body } = msg {
-                                let permit = Arc::clone(&semaphore)
-                                    .acquire_owned()
-                                    .await
-                                    .map_err(|_| anyhow!("tunnel semaphore closed"))?;
-                                let router_cloned = router.clone();
-                                let out_tx = outbound_tx.clone();
-                                tokio::spawn(async move {
-                                    let _permit = permit;
-                                    let reply = dispatch_local_request(router_cloned, request_id, meta, body).await;
-                                    match encode_message(&reply) {
-                                        Ok(encoded) => {
-                                            let _ = out_tx.send(encoded).await;
-                                        }
-                                        Err(err) => {
-                                            if let Ok(fallback) = encode_message(&TunnelMessage::Error {
-                                                request_id,
-                                                message: format!("failed encoding response: {err}"),
-                                            }) {
-                                                let _ = out_tx.send(fallback).await;
-                                            }
-                                        }
+                            match msg {
+                                TunnelMessage::Request { request_id, meta, body } => {
+                                    let permit = Arc::clone(&semaphore)
+                                        .acquire_owned()
+                                        .await
+                                        .map_err(|_| anyhow!("tunnel semaphore closed"))?;
+                                    let (cancel_tx, cancel_rx) = oneshot::channel();
+                                    if let Ok(mut guard) = cancel_map.lock() {
+                                        guard.insert(request_id, cancel_tx);
                                     }
-                                });
+                                    let guard_cleanup = CancelGuard {
+                                        map: Arc::clone(&cancel_map),
+                                        request_id,
+                                    };
+                                    let router_cloned = router.clone();
+                                    let out_tx = outbound_tx.clone();
+                                    tokio::spawn(async move {
+                                        let _permit = permit;
+                                        let _cleanup = guard_cleanup;
+                                        dispatch_local_request(
+                                            router_cloned,
+                                            request_id,
+                                            meta,
+                                            body,
+                                            out_tx,
+                                            cancel_rx,
+                                        )
+                                        .await;
+                                    });
+                                }
+                                TunnelMessage::Cancel { request_id } => {
+                                    if let Some(cancel_tx) = cancel_map
+                                        .lock()
+                                        .ok()
+                                        .and_then(|mut guard| guard.remove(&request_id))
+                                    {
+                                        let _ = cancel_tx.send(());
+                                    }
+                                }
+                                _ => {}
                             }
                         }
                         WsOpcode::Ping => {
@@ -395,19 +414,88 @@ async fn connect_and_serve(
     loop_res
 }
 
+type CancelMap = Arc<Mutex<HashMap<u64, oneshot::Sender<()>>>>;
+
+struct CancelGuard {
+    map: CancelMap,
+    request_id: u64,
+}
+
+impl Drop for CancelGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.map.lock() {
+            guard.remove(&self.request_id);
+        }
+    }
+}
+
+fn extract_safe_response_headers(headers: &http::HeaderMap) -> Vec<(String, String)> {
+    const SAFE_HEADERS: [&str; 5] = [
+        "content-type",
+        "cache-control",
+        "x-pumice-copy-format",
+        "x-pumice-file-mode",
+        "x-pumice-total-bytes",
+    ];
+    let mut out = Vec::new();
+    for name in SAFE_HEADERS {
+        if let Some(val) = headers.get(name).and_then(|v| v.to_str().ok()) {
+            out.push((name.to_owned(), val.to_owned()));
+        }
+    }
+    out
+}
+
+fn should_stream_response(headers: &http::HeaderMap, body: &Body) -> bool {
+    if let Some(ct) = headers.get(CONTENT_TYPE).and_then(|v| v.to_str().ok()) {
+        let lower = ct.to_ascii_lowercase();
+        if lower.starts_with("application/x-ndjson") || lower.starts_with("text/event-stream") {
+            return true;
+        }
+    }
+    body.size_hint().exact().is_none()
+}
+
+async fn send_tunnel_msg(
+    out_tx: &mpsc::Sender<Bytes>,
+    request_id: u64,
+    msg: &TunnelMessage,
+) -> bool {
+    match encode_message(msg) {
+        Ok(encoded) => out_tx.send(encoded).await.is_ok(),
+        Err(err) => {
+            if let Ok(fallback) = encode_message(&TunnelMessage::Error {
+                request_id,
+                message: format!("failed encoding response: {err}"),
+            }) {
+                let _ = out_tx.send(fallback).await;
+            }
+            false
+        }
+    }
+}
+
 async fn dispatch_local_request(
     router: Router,
     request_id: u64,
     meta: pumice_tunnel::TunnelRequestMeta,
     body: Bytes,
-) -> TunnelMessage {
+    out_tx: mpsc::Sender<Bytes>,
+    mut cancel_rx: oneshot::Receiver<()>,
+) {
     let method = match Method::from_bytes(meta.method.as_bytes()) {
         Ok(m) => m,
         Err(err) => {
-            return TunnelMessage::Error {
+            let _ = send_tunnel_msg(
+                &out_tx,
                 request_id,
-                message: format!("invalid HTTP method `{}`: {err}", meta.method),
-            };
+                &TunnelMessage::Error {
+                    request_id,
+                    message: format!("invalid HTTP method `{}`: {err}", meta.method),
+                },
+            )
+            .await;
+            return;
         }
     };
     let mut builder = Request::builder().method(method).uri(&meta.path_and_query);
@@ -424,40 +512,127 @@ async fn dispatch_local_request(
     let req = match builder.body(Body::from(body)) {
         Ok(r) => r,
         Err(err) => {
-            return TunnelMessage::Error {
+            let _ = send_tunnel_msg(
+                &out_tx,
                 request_id,
-                message: format!("failed constructing local request: {err}"),
-            };
+                &TunnelMessage::Error {
+                    request_id,
+                    message: format!("failed constructing local request: {err}"),
+                },
+            )
+            .await;
+            return;
         }
     };
 
-    let resp = match router.oneshot(req).await {
-        Ok(r) => r,
-        Err(err) => {
-            return TunnelMessage::Error {
-                request_id,
-                message: format!("local gateway dispatch failed: {err}"),
-            };
+    let resp = tokio::select! {
+        biased;
+        _ = &mut cancel_rx => return,
+        res = router.oneshot(req) => match res {
+            Ok(r) => r,
+            Err(err) => {
+                let _ = send_tunnel_msg(
+                    &out_tx,
+                    request_id,
+                    &TunnelMessage::Error {
+                        request_id,
+                        message: format!("local gateway dispatch failed: {err}"),
+                    },
+                )
+                .await;
+                return;
+            }
         }
     };
 
     let status = resp.status().as_u16();
-    let headers = resp
-        .headers()
-        .get(CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .map(|ct| vec![("content-type".to_owned(), ct.to_owned())])
-        .unwrap_or_default();
-    let limited = http_body_util::Limited::new(resp.into_body(), MAX_TUNNEL_BODY_BYTES);
-    match limited.collect().await {
-        Ok(collected) => TunnelMessage::Response {
+    let headers = extract_safe_response_headers(resp.headers());
+    let stream_mode = should_stream_response(resp.headers(), resp.body());
+    let mut limited = http_body_util::Limited::new(resp.into_body(), MAX_TUNNEL_BODY_BYTES);
+
+    if !stream_mode {
+        let collected = tokio::select! {
+            biased;
+            _ = &mut cancel_rx => return,
+            res = limited.collect() => res,
+        };
+        let reply = match collected {
+            Ok(c) => TunnelMessage::Response {
+                request_id,
+                meta: TunnelResponseMeta { status, headers },
+                body: c.to_bytes(),
+            },
+            Err(err) => TunnelMessage::Error {
+                request_id,
+                message: format!("failed reading local response body: {err}"),
+            },
+        };
+        let _ = send_tunnel_msg(&out_tx, request_id, &reply).await;
+        return;
+    }
+
+    if !send_tunnel_msg(
+        &out_tx,
+        request_id,
+        &TunnelMessage::ResponseStart {
             request_id,
             meta: TunnelResponseMeta { status, headers },
-            body: collected.to_bytes(),
         },
-        Err(err) => TunnelMessage::Error {
-            request_id,
-            message: format!("failed reading local response body: {err}"),
-        },
+    )
+    .await
+    {
+        return;
+    }
+
+    loop {
+        let frame_opt = tokio::select! {
+            biased;
+            _ = &mut cancel_rx => return,
+            res = limited.frame() => res,
+        };
+        match frame_opt {
+            None => {
+                let _ = send_tunnel_msg(
+                    &out_tx,
+                    request_id,
+                    &TunnelMessage::ResponseEnd { request_id },
+                )
+                .await;
+                return;
+            }
+            Some(Err(err)) => {
+                let _ = send_tunnel_msg(
+                    &out_tx,
+                    request_id,
+                    &TunnelMessage::Error {
+                        request_id,
+                        message: format!("failed reading streaming local response: {err}"),
+                    },
+                )
+                .await;
+                return;
+            }
+            Some(Ok(frame)) => {
+                let Ok(mut chunk) = frame.into_data() else {
+                    continue;
+                };
+                while !chunk.is_empty() {
+                    let take = chunk.len().min(MAX_TUNNEL_STREAM_CHUNK_BYTES);
+                    let piece = chunk.split_to(take);
+                    if !send_tunnel_msg(
+                        &out_tx,
+                        request_id,
+                        &TunnelMessage::ResponseChunk {
+                            request_id,
+                            data: piece,
+                        },
+                    )
+                    .await
+                    {
+                        return;
+                    }
+                }
+            }
+        }
     }
 }
