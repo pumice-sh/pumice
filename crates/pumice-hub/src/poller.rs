@@ -8,6 +8,7 @@ use tokio::task::JoinHandle;
 use tracing::{debug, warn};
 
 use crate::api::HubState;
+use crate::metrics::{HubMetrics, emit_audit_event};
 use crate::state::LeaseState;
 use crate::store::{ArtifactKind, HostArtifact, HostHeartbeatUpdate, HostRecord, now_unix_ms};
 
@@ -140,7 +141,11 @@ pub async fn reap_expired_leases_once(state: &HubState) -> usize {
             })
             .await
         {
-            Ok(_) => reaped += 1,
+            Ok(_) => {
+                reaped += 1;
+                HubMetrics::inc(&state.metrics().leases_reaped);
+                emit_audit_event("lease.reap", "reaper", &lease.lease_id, "ok", "");
+            }
             Err(err) => {
                 warn!(lease_id = %lease.lease_id, error = %err, "transition expired lease failed")
             }

@@ -330,6 +330,10 @@ async fn oidc_rejects_alg_confusion_and_throttles_jwks_on_unknown_kid_and_outage
         oidc_audience: DEFAULT_GITHUB_OIDC_AUDIENCE.to_owned(),
         require_kvm_ready: true,
         jwks_refresh_cooldown_secs: 60,
+        tls_cert: None,
+        tls_key: None,
+        tls_client_ca: None,
+        metrics_bind: None,
     };
     let srv = HubServer::bind(cfg).await.unwrap();
     let hub_addr = srv.local_addr();
@@ -421,6 +425,10 @@ async fn oidc_rejects_alg_confusion_and_throttles_jwks_on_unknown_kid_and_outage
         oidc_audience: DEFAULT_GITHUB_OIDC_AUDIENCE.to_owned(),
         require_kvm_ready: true,
         jwks_refresh_cooldown_secs: 60,
+        tls_cert: None,
+        tls_key: None,
+        tls_client_ca: None,
+        metrics_bind: None,
     };
     let srv_ok = HubServer::bind(cfg_ok).await.unwrap();
     let hub_ok_addr = srv_ok.local_addr();
@@ -462,6 +470,10 @@ async fn hub_proxy_blocks_path_smuggling_invalid_digest_operator_routes_and_cros
         oidc_audience: DEFAULT_GITHUB_OIDC_AUDIENCE.to_owned(),
         require_kvm_ready: true,
         jwks_refresh_cooldown_secs: 30,
+        tls_cert: None,
+        tls_key: None,
+        tls_client_ca: None,
+        metrics_bind: None,
     };
     let srv = HubServer::bind(cfg).await.unwrap();
     let hub_addr = srv.local_addr();

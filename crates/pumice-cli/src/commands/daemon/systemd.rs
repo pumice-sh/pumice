@@ -33,6 +33,10 @@ pub(super) struct SystemdUnitConfig {
     pub(super) rootfs_fs: Option<RootfsFsMode>,
     pub(super) warm_create: bool,
     pub(super) strict_disk_checkpoint: bool,
+    pub(super) hub_tunnel_url: Option<String>,
+    pub(super) hub_host_id: Option<String>,
+    pub(super) hub_ca_cert: Option<PathBuf>,
+    pub(super) hub_env_file: Option<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -284,7 +288,26 @@ pub(super) fn render_systemd_unit(config: &SystemdUnitConfig) -> Result<String> 
         validate_loopback_addr(addr, "--http-addr")?;
     }
 
-    let mut exec_parts = Vec::with_capacity(16);
+    if (config.hub_host_id.is_some() || config.hub_ca_cert.is_some())
+        && config.hub_tunnel_url.is_none()
+    {
+        bail!("--hub-host-id and --hub-ca-cert require --hub-tunnel-url");
+    }
+    if let Some(ref raw_url) = config.hub_tunnel_url {
+        let trimmed = raw_url.trim();
+        validate_systemd_str(trimmed, "--hub-tunnel-url")?;
+        if trimmed != raw_url
+            || trimmed.chars().any(char::is_whitespace)
+            || !(trimmed.starts_with("https://")
+                || trimmed.starts_with("http://")
+                || trimmed.starts_with("wss://")
+                || trimmed.starts_with("ws://"))
+        {
+            bail!("--hub-tunnel-url must be a valid http(s):// or ws(s):// URL without whitespace");
+        }
+    }
+
+    let mut exec_parts = Vec::with_capacity(22);
     exec_parts.push(escape_systemd_exec_path(
         path_to_validated_str(&config.pumiced_bin, "--pumiced-bin")?,
         "--pumiced-bin",
@@ -306,6 +329,24 @@ pub(super) fn render_systemd_unit(config: &SystemdUnitConfig) -> Result<String> 
     if config.warm_create {
         exec_parts.push("--warm-create".to_string());
     }
+    if let Some(ref url) = config.hub_tunnel_url {
+        exec_parts.push("--hub-tunnel-url".to_string());
+        exec_parts.push(escape_systemd_exec_arg(url, "--hub-tunnel-url")?);
+    }
+    if let Some(ref host_id) = config.hub_host_id {
+        let trimmed = host_id.trim();
+        validate_systemd_str(trimmed, "--hub-host-id")?;
+        if trimmed != host_id || trimmed.chars().any(char::is_whitespace) {
+            bail!("--hub-host-id must not contain leading, trailing, or internal whitespace");
+        }
+        exec_parts.push("--hub-host-id".to_string());
+        exec_parts.push(escape_systemd_exec_arg(trimmed, "--hub-host-id")?);
+    }
+    push_path_arg(
+        &mut exec_parts,
+        "--hub-ca-cert",
+        config.hub_ca_cert.as_deref(),
+    )?;
 
     let mut unit = String::new();
     let _ = writeln!(unit, "[Unit]");
@@ -318,6 +359,13 @@ pub(super) fn render_systemd_unit(config: &SystemdUnitConfig) -> Result<String> 
         let escaped = escape_systemd_env_file_path(
             path_to_validated_str(token_file, "--http-auth-token-file")?,
             "--http-auth-token-file",
+        )?;
+        let _ = writeln!(unit, "EnvironmentFile={escaped}");
+    }
+    if let Some(ref hub_env) = config.hub_env_file {
+        let escaped = escape_systemd_env_file_path(
+            path_to_validated_str(hub_env, "--hub-env-file")?,
+            "--hub-env-file",
         )?;
         let _ = writeln!(unit, "EnvironmentFile={escaped}");
     }

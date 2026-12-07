@@ -37,7 +37,7 @@ pub enum DaemonAction {
     /// Inspect `pumiced` status and capabilities.
     Status,
     /// Install a hardened `systemd --user` service unit (`pumiced.service`).
-    Install(InstallArgs),
+    Install(Box<InstallArgs>),
     /// Uninstall the `systemd --user` service unit (`pumiced.service`).
     Uninstall(UninstallArgs),
 }
@@ -125,6 +125,22 @@ pub struct InstallArgs {
     #[arg(long)]
     pub strict_disk_checkpoint: bool,
 
+    /// Optional `pumice-hub` WebSocket reverse-tunnel base URL (`https://...` or `wss://...`).
+    #[arg(long, env = "PUMICE_HUB_TUNNEL_URL")]
+    pub hub_tunnel_url: Option<String>,
+
+    /// Explicit enrolled host ID for `pumice-hub` NAT reverse tunnel (defaults to daemon node ID).
+    #[arg(long, env = "PUMICE_HUB_HOST_ID")]
+    pub hub_host_id: Option<String>,
+
+    /// Custom PEM CA certificate file for verifying `pumice-hub` TLS certificates.
+    #[arg(long, env = "PUMICE_HUB_CA_CERT")]
+    pub hub_ca_cert: Option<PathBuf>,
+
+    /// Private (`0600`) systemd `EnvironmentFile=` supplying `PUMICE_HUB_TUNNEL_TOKEN=` / `PUMICE_ARTIFACT_STORE_*`.
+    #[arg(long)]
+    pub hub_env_file: Option<PathBuf>,
+
     /// Target directory for `pumiced.service`
     /// (defaults to `$XDG_CONFIG_HOME/systemd/user` or `$HOME/.config/systemd/user`).
     #[arg(long)]
@@ -172,6 +188,12 @@ struct DaemonInstallView {
     http_addr: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     http_auth_token_file: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hub_tunnel_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hub_host_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hub_env_file: Option<String>,
     unit_content: String,
 }
 
@@ -191,7 +213,7 @@ pub async fn execute(ctx: &CommandContext, args: DaemonArgs) -> Result<ExitCode>
         DaemonAction::Start(start) => lifecycle::run_start(ctx, start).await,
         DaemonAction::Stop => lifecycle::run_stop(ctx).await,
         DaemonAction::Status => lifecycle::run_status(ctx).await,
-        DaemonAction::Install(install) => run_install(ctx, install).await,
+        DaemonAction::Install(install) => run_install(ctx, *install).await,
         DaemonAction::Uninstall(uninstall) => run_uninstall(ctx, uninstall).await,
     }
 }
@@ -235,6 +257,14 @@ async fn run_install(ctx: &CommandContext, args: InstallArgs) -> Result<ExitCode
     {
         systemd::validate_http_auth_token_file(token_file)?;
     }
+    let hub_ca_cert = systemd::resolve_opt_path(args.hub_ca_cert.as_deref(), "--hub-ca-cert")?;
+    let hub_env_file = systemd::resolve_opt_path(args.hub_env_file.as_deref(), "--hub-env-file")?;
+    if !args.dry_run
+        && let Some(ref env_file) = hub_env_file
+    {
+        systemd::validate_http_auth_token_file(env_file)
+            .context("invalid --hub-env-file (must be a private regular file)")?;
+    }
 
     let unit_dir = systemd::resolve_unit_dir(args.unit_dir.as_deref())?;
     let unit_path = unit_dir.join(SYSTEMD_UNIT_NAME);
@@ -242,6 +272,9 @@ async fn run_install(ctx: &CommandContext, args: InstallArgs) -> Result<ExitCode
     let token_file_view = http_auth_token_file
         .as_ref()
         .map(|p| p.display().to_string());
+    let hub_tunnel_url_view = args.hub_tunnel_url.clone();
+    let hub_host_id_view = args.hub_host_id.clone();
+    let hub_env_file_view = hub_env_file.as_ref().map(|p| p.display().to_string());
 
     let config = systemd::SystemdUnitConfig {
         pumiced_bin: resolved_bin.clone(),
@@ -255,6 +288,10 @@ async fn run_install(ctx: &CommandContext, args: InstallArgs) -> Result<ExitCode
         rootfs_fs: args.rootfs_fs,
         warm_create: args.warm_create,
         strict_disk_checkpoint: args.strict_disk_checkpoint,
+        hub_tunnel_url: args.hub_tunnel_url,
+        hub_host_id: args.hub_host_id,
+        hub_ca_cert,
+        hub_env_file,
     };
     let unit_content = systemd::render_systemd_unit(&config)?;
 
@@ -273,6 +310,9 @@ async fn run_install(ctx: &CommandContext, args: InstallArgs) -> Result<ExitCode
             strict_disk_checkpoint: args.strict_disk_checkpoint,
             http_addr: http_addr_view,
             http_auth_token_file: token_file_view,
+            hub_tunnel_url: hub_tunnel_url_view.clone(),
+            hub_host_id: hub_host_id_view.clone(),
+            hub_env_file: hub_env_file_view.clone(),
             unit_content: unit_content.clone(),
         };
         if ctx.json {
@@ -321,6 +361,9 @@ async fn run_install(ctx: &CommandContext, args: InstallArgs) -> Result<ExitCode
         strict_disk_checkpoint: args.strict_disk_checkpoint,
         http_addr: http_addr_view,
         http_auth_token_file: token_file_view,
+        hub_tunnel_url: hub_tunnel_url_view,
+        hub_host_id: hub_host_id_view,
+        hub_env_file: hub_env_file_view,
         unit_content,
     };
     if ctx.json {

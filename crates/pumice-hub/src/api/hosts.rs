@@ -9,6 +9,7 @@ use axum::response::IntoResponse;
 use serde::{Deserialize, Serialize};
 
 use crate::auth::HubPrincipal;
+use crate::metrics::emit_audit_event;
 use crate::state::HostState;
 use crate::store::{ArtifactKind, HostRecord, NewHostRecord};
 
@@ -65,6 +66,7 @@ pub(super) struct HostSummaryJson {
     pub spare_pool_warm: u64,
     pub ficlone_supported: bool,
     pub tunnel_connected: bool,
+    pub artifact_store_configured: bool,
     pub last_heartbeat_ms: Option<u64>,
     pub created_at_ms: u64,
     pub warm_c0_hashes: Vec<String>,
@@ -75,6 +77,7 @@ fn host_to_json(
     host: HostRecord,
     artifacts: Vec<crate::store::HostArtifact>,
     tunnel_connected: bool,
+    artifact_store_configured: bool,
 ) -> HostSummaryJson {
     let mut warm_c0_hashes = Vec::new();
     let mut cache_keys = Vec::new();
@@ -99,6 +102,7 @@ fn host_to_json(
         spare_pool_warm: host.spare_pool_warm,
         ficlone_supported: host.ficlone_supported,
         tunnel_connected,
+        artifact_store_configured,
         last_heartbeat_ms: host.last_heartbeat_ms,
         created_at_ms: host.created_at_ms,
         warm_c0_hashes,
@@ -151,9 +155,17 @@ pub(super) async fn handle_enroll_host(
         .map_err(ApiError::from_store)?;
 
     let connected = state.tunnels().is_connected(&host.host_id);
+    let art_store = state.host_has_artifact_store(&host.host_id);
+    emit_audit_event(
+        "host.enroll",
+        &principal.audit_actor(),
+        &host.host_id,
+        "ok",
+        &host.endpoint_url,
+    );
     Ok((
         StatusCode::CREATED,
-        JsonResp(host_to_json(host, Vec::new(), connected)),
+        JsonResp(host_to_json(host, Vec::new(), connected, art_store)),
     ))
 }
 
@@ -176,7 +188,8 @@ pub(super) async fn handle_list_hosts(
         .map(|h| {
             let arts = artifacts_map.remove(&h.host_id).unwrap_or_default();
             let connected = state.tunnels().is_connected(&h.host_id);
-            host_to_json(h, arts, connected)
+            let art_store = state.host_has_artifact_store(&h.host_id);
+            host_to_json(h, arts, connected, art_store)
         })
         .collect();
     Ok(JsonResp(serde_json::json!({ "hosts": out })))
@@ -200,7 +213,8 @@ pub(super) async fn handle_get_host(
         return Err(ApiError::not_found("host not found"));
     }
     let connected = state.tunnels().is_connected(&host.host_id);
-    Ok(JsonResp(host_to_json(host, arts, connected)))
+    let art_store = state.host_has_artifact_store(&host.host_id);
+    Ok(JsonResp(host_to_json(host, arts, connected, art_store)))
 }
 
 pub(super) async fn handle_drain_host(
@@ -221,6 +235,13 @@ pub(super) async fn handle_drain_host(
         })
         .await
         .map_err(ApiError::from_store)?;
+    emit_audit_event(
+        "host.drain",
+        &principal.audit_actor(),
+        &updated.host_id,
+        "ok",
+        "",
+    );
     Ok(JsonResp(serde_json::json!({
         "host_id": updated.host_id,
         "state": updated.state
@@ -245,6 +266,13 @@ pub(super) async fn handle_undrain_host(
         })
         .await
         .map_err(ApiError::from_store)?;
+    emit_audit_event(
+        "host.undrain",
+        &principal.audit_actor(),
+        &updated.host_id,
+        "ok",
+        "",
+    );
     Ok(JsonResp(serde_json::json!({
         "host_id": updated.host_id,
         "state": updated.state
@@ -258,6 +286,7 @@ pub(super) async fn handle_delete_host(
 ) -> Result<impl IntoResponse, ApiError> {
     ensure_admin(&principal)?;
     let org = principal.org_id().to_owned();
+    let deleted_id = id.clone();
     state
         .store_call(move |s| {
             let host = s.get_host(&id)?;
@@ -277,5 +306,12 @@ pub(super) async fn handle_delete_host(
         })
         .await
         .map_err(ApiError::from_store)?;
+    emit_audit_event(
+        "host.delete",
+        &principal.audit_actor(),
+        &deleted_id,
+        "ok",
+        "",
+    );
     Ok(JsonResp(serde_json::json!({ "deleted": true })))
 }

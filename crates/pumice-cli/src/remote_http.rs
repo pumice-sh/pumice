@@ -430,6 +430,19 @@ impl RemoteHttpClient {
         .await
     }
 
+    /// Send an empty `POST` request to `endpoint` and deserialize the 2xx JSON response.
+    ///
+    /// # Errors
+    /// Returns an error if transport, HTTP status (non-2xx), or JSON decoding fails.
+    pub async fn post_empty_json<Resp: DeserializeOwned>(
+        &self,
+        endpoint: &str,
+        max_response_bytes: usize,
+    ) -> Result<Resp> {
+        self.request_json(Method::POST, endpoint, None, None, max_response_bytes)
+            .await
+    }
+
     /// Send a binary `PUT` request to `endpoint` and deserialize the 2xx JSON response.
     ///
     /// # Errors

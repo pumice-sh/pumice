@@ -37,6 +37,16 @@ impl HubPrincipal {
         matches!(self, Self::FleetAdmin { .. })
     }
 
+    /// Stable non-secret caller label for structured audit logs.
+    #[must_use]
+    pub fn audit_actor(&self) -> String {
+        match self {
+            Self::FleetAdmin { token_id, .. } => format!("admin:{token_id}"),
+            Self::StaticToken { token_id, .. } => format!("token:{token_id}"),
+            Self::OidcWorkflow(grant) => format!("oidc:{}", grant.repository),
+        }
+    }
+
     /// Return `true` if caller may request `tier` and what limits apply.
     #[must_use]
     pub fn default_cache_mode(&self) -> Option<CacheMode> {

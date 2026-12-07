@@ -467,6 +467,10 @@ async fn warm_fanout_cache_refresh_failure_safety_and_oidc_rbac() {
         oidc_audience: DEFAULT_GITHUB_OIDC_AUDIENCE.to_owned(),
         require_kvm_ready: true,
         jwks_refresh_cooldown_secs: 30,
+        tls_cert: None,
+        tls_key: None,
+        tls_client_ca: None,
+        metrics_bind: None,
     };
     let hub = HubServer::bind(cfg).await.unwrap();
     let hub_addr = hub.local_addr();

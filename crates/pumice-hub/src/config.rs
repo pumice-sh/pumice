@@ -83,6 +83,22 @@ pub struct HubArgs {
     /// Require `kvm_available && assets_valid` in `/v1/node/status` before marking hosts `READY`.
     #[arg(long, env = "PUMICE_HUB_REQUIRE_KVM_READY", default_value_t = true, action = clap::ArgAction::Set)]
     pub require_kvm_ready: bool,
+
+    /// Optional PEM server certificate chain enabling native HTTPS + WSS listener.
+    #[arg(long, env = "PUMICE_HUB_TLS_CERT")]
+    pub tls_cert: Option<PathBuf>,
+
+    /// Optional PEM private key matching `--tls-cert`.
+    #[arg(long, env = "PUMICE_HUB_TLS_KEY")]
+    pub tls_key: Option<PathBuf>,
+
+    /// Optional PEM CA bundle enabling client certificate verification (mTLS) on `--bind`.
+    #[arg(long, env = "PUMICE_HUB_TLS_CLIENT_CA")]
+    pub tls_client_ca: Option<PathBuf>,
+
+    /// Optional loopback bind address serving unauthenticated Prometheus `/metrics` (e.g. `127.0.0.1:9091`).
+    #[arg(long, env = "PUMICE_HUB_METRICS_BIND")]
+    pub metrics_bind: Option<SocketAddr>,
 }
 
 impl fmt::Debug for HubArgs {
@@ -102,6 +118,10 @@ impl fmt::Debug for HubArgs {
             .field("oidc_issuer", &self.oidc_issuer)
             .field("oidc_audience", &self.oidc_audience)
             .field("require_kvm_ready", &self.require_kvm_ready)
+            .field("tls_cert", &self.tls_cert)
+            .field("tls_key", &self.tls_key)
+            .field("tls_client_ca", &self.tls_client_ca)
+            .field("metrics_bind", &self.metrics_bind)
             .finish()
     }
 }
@@ -121,6 +141,10 @@ pub struct HubConfig {
     pub oidc_audience: String,
     pub require_kvm_ready: bool,
     pub jwks_refresh_cooldown_secs: u64,
+    pub tls_cert: Option<PathBuf>,
+    pub tls_key: Option<PathBuf>,
+    pub tls_client_ca: Option<PathBuf>,
+    pub metrics_bind: Option<SocketAddr>,
 }
 
 impl fmt::Debug for HubConfig {
@@ -140,6 +164,10 @@ impl fmt::Debug for HubConfig {
             .field("oidc_issuer", &self.oidc_issuer)
             .field("oidc_audience", &self.oidc_audience)
             .field("require_kvm_ready", &self.require_kvm_ready)
+            .field("tls_cert", &self.tls_cert)
+            .field("tls_key", &self.tls_key)
+            .field("tls_client_ca", &self.tls_client_ca)
+            .field("metrics_bind", &self.metrics_bind)
             .finish()
     }
 }
@@ -164,6 +192,10 @@ impl HubConfig {
             oidc_audience: args.oidc_audience,
             require_kvm_ready: args.require_kvm_ready,
             jwks_refresh_cooldown_secs: 30,
+            tls_cert: args.tls_cert,
+            tls_key: args.tls_key,
+            tls_client_ca: args.tls_client_ca,
+            metrics_bind: args.metrics_bind,
         }
     }
 }

@@ -2,16 +2,20 @@
 
 use std::process::ExitCode;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
 use pumice_proto::v1::{
     CacheBaseInfo, DeleteCacheBaseRequest, ListCacheBasesRequest, PromoteCacheBaseRequest,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::client::connect_uds;
 use crate::commands::CommandContext;
+use crate::commands::fleet::validate_path_segment;
+use crate::commands::token::RemoteTargetArgs;
 use crate::output::{format_byte_size, print_json};
+use crate::profile::{ignore_empty_env_path, ignore_empty_env_str, require_remote_connection};
+use crate::remote_http::{DEFAULT_MAX_RESPONSE_BYTES, RemoteHttpClient};
 
 #[derive(Debug, Args)]
 pub struct CacheArgs {
@@ -27,6 +31,10 @@ pub enum CacheAction {
     Ls,
     /// Delete an immutable `0o444` CoW cache base volume.
     Rm(RmCacheArgs),
+    /// Hydrate an immutable CoW cache base from the daemon's configured S3/R2 artifact store.
+    Hydrate(CacheRemoteArgs),
+    /// Publish a local immutable CoW cache base to the daemon's configured S3/R2 artifact store.
+    Publish(CacheRemoteArgs),
 }
 
 #[derive(Debug, Args)]
@@ -41,6 +49,40 @@ pub struct PromoteCacheArgs {
 pub struct RmCacheArgs {
     /// Cache base key to remove.
     pub cache_key: String,
+}
+
+#[derive(Debug, Args)]
+pub struct CacheRemoteArgs {
+    /// Cache base key to hydrate or publish.
+    pub cache_key: String,
+
+    #[command(flatten)]
+    pub target: RemoteTargetArgs,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct HydrateCacheResp {
+    cache_key: String,
+    status: String,
+    cache: Option<RemoteCacheInfo>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct RemoteCacheInfo {
+    key: String,
+    digest_sha256: String,
+    logical_bytes: u64,
+    allocated_bytes: u64,
+    block_size: u64,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct PublishCacheResp {
+    cache_key: String,
+    sha256: String,
+    logical_bytes: u64,
+    compressed_bytes: u64,
+    updated_at_ms: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -64,10 +106,26 @@ impl From<&CacheBaseInfo> for CacheBaseView {
     }
 }
 
+fn build_cache_remote_client(target: RemoteTargetArgs) -> Result<RemoteHttpClient> {
+    let remote = ignore_empty_env_str(target.remote, "PUMICE_REMOTE_URL");
+    let token = ignore_empty_env_str(target.token, "PUMICE_REMOTE_TOKEN");
+    let ca_cert = ignore_empty_env_path(target.ca_cert, "PUMICE_CA_CERT");
+    let profile = ignore_empty_env_str(target.profile, "PUMICE_PROFILE");
+    let conn = require_remote_connection(remote, token, ca_cert, profile)?;
+    let client = RemoteHttpClient::new_with_ca_cert(&conn.url, conn.token, conn.ca_cert)?;
+    if !client.is_loopback() && !client.has_token() {
+        bail!(
+            "refusing unauthenticated cache request to non-loopback host `{}`: pass --token, set PUMICE_REMOTE_TOKEN, or store an operator token in your profile",
+            client.authority()
+        );
+    }
+    Ok(client)
+}
+
 pub async fn execute(ctx: &CommandContext, args: CacheArgs) -> Result<ExitCode> {
-    let mut client = connect_uds(&ctx.socket_path).await?;
     match args.action {
         CacheAction::Promote(a) => {
+            let mut client = connect_uds(&ctx.socket_path).await?;
             let resp = client
                 .promote_cache_base(PromoteCacheBaseRequest {
                     source_disk_id: a.source_disk_id,
@@ -91,6 +149,7 @@ pub async fn execute(ctx: &CommandContext, args: CacheArgs) -> Result<ExitCode> 
             }
         }
         CacheAction::Ls => {
+            let mut client = connect_uds(&ctx.socket_path).await?;
             let resp = client
                 .list_cache_bases(ListCacheBasesRequest {})
                 .await
@@ -116,6 +175,7 @@ pub async fn execute(ctx: &CommandContext, args: CacheArgs) -> Result<ExitCode> 
             }
         }
         CacheAction::Rm(a) => {
+            let mut client = connect_uds(&ctx.socket_path).await?;
             let resp = client
                 .delete_cache_base(DeleteCacheBaseRequest {
                     cache_key: a.cache_key,
@@ -130,6 +190,42 @@ pub async fn execute(ctx: &CommandContext, args: CacheArgs) -> Result<ExitCode> 
                 }))?;
             } else {
                 println!("Deleted cache base {}", resp.cache_key);
+            }
+        }
+        CacheAction::Hydrate(a) => {
+            let key = validate_path_segment("cache key", &a.cache_key)?;
+            let client = build_cache_remote_client(a.target)?;
+            let resp: HydrateCacheResp = client
+                .post_empty_json(
+                    &format!("/v1/caches/{key}/hydrate"),
+                    DEFAULT_MAX_RESPONSE_BYTES,
+                )
+                .await?;
+            if ctx.json {
+                print_json(&resp)?;
+            } else {
+                println!("Cache {} hydrate status: {}", resp.cache_key, resp.status);
+            }
+        }
+        CacheAction::Publish(a) => {
+            let key = validate_path_segment("cache key", &a.cache_key)?;
+            let client = build_cache_remote_client(a.target)?;
+            let resp: PublishCacheResp = client
+                .post_empty_json(
+                    &format!("/v1/caches/{key}/publish"),
+                    DEFAULT_MAX_RESPONSE_BYTES,
+                )
+                .await?;
+            if ctx.json {
+                print_json(&resp)?;
+            } else {
+                println!(
+                    "Published cache {} ({} -> {}, sha256:{})",
+                    resp.cache_key,
+                    format_byte_size(resp.logical_bytes),
+                    format_byte_size(resp.compressed_bytes),
+                    &resp.sha256[..resp.sha256.len().min(12)]
+                );
             }
         }
     }
