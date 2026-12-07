@@ -25,6 +25,7 @@ use tracing::{debug, info, warn};
 use crate::api::{ApiError, HubState};
 use crate::auth::tokens::{constant_time_hash_eq, token_sha256};
 use crate::host_client::{RawHttpResponse, resolve_host_auth_token};
+use crate::metrics::{HubMetrics, emit_audit_event};
 use crate::poller::poll_host_once;
 use crate::store::HostRecord;
 
@@ -255,6 +256,7 @@ pub(crate) async fn handle_host_tunnel(
     req: Request,
 ) -> Response {
     let Some(provided_token) = extract_bearer(req.headers()).map(ToOwned::to_owned) else {
+        HubMetrics::inc(&state.metrics().tunnels_rejected);
         return ApiError::unauthenticated("missing host Authorization bearer token")
             .into_response();
     };
@@ -266,15 +268,26 @@ pub(crate) async fn handle_host_tunnel(
         })
         .await;
     let Ok(host) = host_res else {
+        HubMetrics::inc(&state.metrics().tunnels_rejected);
+        emit_audit_event("tunnel.connect", "host", &host_id, "denied", "unknown_host");
         return ApiError::unauthenticated("invalid host tunnel credentials").into_response();
     };
     let Ok(expected_token) = resolve_host_auth_token(&host.auth_token_ref) else {
+        HubMetrics::inc(&state.metrics().tunnels_rejected);
         return ApiError::unauthenticated("invalid host tunnel credentials").into_response();
     };
     if !constant_time_hash_eq(
         &token_sha256(&provided_token),
         &token_sha256(&expected_token),
     ) {
+        HubMetrics::inc(&state.metrics().tunnels_rejected);
+        emit_audit_event(
+            "tunnel.connect",
+            "host",
+            &host.host_id,
+            "denied",
+            "bad_token",
+        );
         return ApiError::unauthenticated("invalid host tunnel credentials").into_response();
     }
 
@@ -388,6 +401,8 @@ async fn run_hub_tunnel_session(
         state
             .tunnels()
             .register(host.host_id.clone(), outbound_tx, Arc::clone(&pending));
+    HubMetrics::inc(&state.metrics().tunnels_connected);
+    emit_audit_event("tunnel.connect", "host", &host.host_id, "ok", "");
     info!(host_id = %host.host_id, session_id, "host reverse tunnel connected");
 
     let poll_state = state.clone();
@@ -454,5 +469,7 @@ async fn run_hub_tunnel_session(
     }
 
     state.tunnels().unregister(&host.host_id, session_id);
+    HubMetrics::inc(&state.metrics().tunnels_disconnected);
+    emit_audit_event("tunnel.disconnect", "host", &host.host_id, "ok", "");
     info!(host_id = %host.host_id, session_id, "host reverse tunnel disconnected");
 }

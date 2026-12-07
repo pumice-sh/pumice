@@ -26,6 +26,10 @@ fn base_config() -> SystemdUnitConfig {
         rootfs_fs: None,
         warm_create: false,
         strict_disk_checkpoint: false,
+        hub_tunnel_url: None,
+        hub_host_id: None,
+        hub_ca_cert: None,
+        hub_env_file: None,
     }
 }
 
@@ -62,6 +66,10 @@ fn render_systemd_unit_all_options_http_and_strict_disk_checkpoint_env() {
         rootfs_fs: Some(RootfsFsMode::Erofs),
         warm_create: true,
         strict_disk_checkpoint: true,
+        hub_tunnel_url: None,
+        hub_host_id: None,
+        hub_ca_cert: None,
+        hub_env_file: None,
     };
     let unit = render_systemd_unit(&cfg).expect("render full unit");
     let exec_line = unit
@@ -254,4 +262,39 @@ fn injection_rejects_control_characters_and_newlines() {
             escape_systemd_env_assignment("TEST_VAR", bad).expect_err("control char must fail");
         assert!(env_err.to_string().contains("control character"));
     }
+}
+
+#[test]
+fn render_systemd_unit_with_hub_tunnel_and_env_file() {
+    let mut cfg = base_config();
+    cfg.hub_tunnel_url = Some("https://hub.example.internal:8444".to_owned());
+    cfg.hub_host_id = Some("kvm-node-1".to_owned());
+    cfg.hub_ca_cert = Some(PathBuf::from("/etc/pumice/hub-ca.pem"));
+    cfg.hub_env_file = Some(PathBuf::from("/etc/pumice/hub-tunnel.env"));
+
+    let unit = render_systemd_unit(&cfg).expect("render unit with hub tunnel flags");
+    assert!(unit.contains("--hub-tunnel-url https://hub.example.internal:8444"));
+    assert!(unit.contains("--hub-host-id kvm-node-1"));
+    assert!(unit.contains("--hub-ca-cert /etc/pumice/hub-ca.pem"));
+    assert!(unit.contains("EnvironmentFile=/etc/pumice/hub-tunnel.env\n"));
+}
+
+#[test]
+fn hub_tunnel_flag_validation_and_private_env_file_checks() {
+    let mut missing_url = base_config();
+    missing_url.hub_host_id = Some("kvm-node-1".to_owned());
+    let err = render_systemd_unit(&missing_url).expect_err("--hub-host-id without URL must fail");
+    assert!(err.to_string().contains("--hub-tunnel-url"));
+
+    let mut bad_scheme = base_config();
+    bad_scheme.hub_tunnel_url = Some("ftp://hub.example.internal".to_owned());
+    let err = render_systemd_unit(&bad_scheme).expect_err("non-http/ws URL must fail");
+    assert!(err.to_string().contains("http(s):// or ws(s)://"));
+
+    let tmp = TempDir::new().expect("create tempdir");
+    let env_file = tmp.path().join("hub-tunnel.env");
+    fs::write(&env_file, "PUMICE_HUB_TUNNEL_TOKEN=secret-token\n").expect("write env file");
+    fs::set_permissions(&env_file, fs::Permissions::from_mode(0o644)).expect("chmod 644");
+    let err = validate_http_auth_token_file(&env_file).expect_err("0644 --hub-env-file must fail");
+    assert!(err.to_string().contains("chmod 600"));
 }

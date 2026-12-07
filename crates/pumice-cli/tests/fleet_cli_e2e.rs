@@ -259,6 +259,10 @@ async fn fleet_cli_round_trip_against_real_pumice_hub() {
         oidc_audience: "pumice-hub".to_owned(),
         require_kvm_ready: true,
         jwks_refresh_cooldown_secs: 30,
+        tls_cert: None,
+        tls_key: None,
+        tls_client_ca: None,
+        metrics_bind: None,
     };
 
     let (daemon_url, daemon_state, stop_daemon) = spawn_mock_pumiced().await;

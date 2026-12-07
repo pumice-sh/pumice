@@ -182,7 +182,8 @@ pumiced \
 ```
 
 - `pumiced` maintains an authenticated RFC 6455 connection (`GET /v1/fleet/hosts/{id}/tunnel`), responds to WebSocket `Ping` keepalives, and reconnects with exponential backoff.
-- While disconnected, `pumice fleet host ls` reports `tunnel_connected: false` and the scheduler excludes the host.
+- For managed hosts, `pumice daemon install` accepts `--hub-tunnel-url`, `--hub-host-id`, `--hub-ca-cert`, and a `0600` `--hub-env-file` (containing `PUMICE_HUB_TUNNEL_TOKEN=...`) to generate a hardened `systemd --user` service.
+- While disconnected, `pumice fleet host ls` reports `TUNNEL=-` (`tunnel_connected: false`) and the scheduler excludes the host.
 - `DIRECT` leases skip `tunnel://` hosts; `HYBRID` leases automatically clamp to `PROXY` (`direct = null`) and route runner traffic through `/v1/fleet/leases/{id}/proxy` over the tunnel.
 
 ## 8. Cold-Node S3 / Cloudflare R2 Lazy Hydration
@@ -204,4 +205,23 @@ pumiced \
 ```
 
 - **Lazy CAS workspace hydration**: `POST /v1/cas/missing-blobs` and `GET /v1/cas/blobs/{digest}` transparently pull missing blobs from `cas/v1/<d[0..2]>/<d[2..4]>/<digest>` and verify SHA-256 digests before persisting locally; `PUT /v1/cas/blobs/{digest}` publishes verified blobs asynchronously.
-- **Atomic `CacheKey` publish & single-flight hydrate**: `POST /v1/fleet/warm` auto-publishes refreshed cache volumes via `POST /v1/caches/{key}/publish` (uploading `caches/v1/<key>.img.gz` before the SHA-256 manifest `caches/v1/<key>.json`). When `POST /v1/fleet/leases` places a lease requesting `cache_key` onto a cold host advertising `artifact_store_configured: true`, `pumice-hub` calls `POST /v1/caches/{key}/hydrate`, verifies compressed bounds and SHA-256, imports the read-only `0o444` base atomically, and attaches it to the sandbox.
+- **Atomic `CacheKey` publish & single-flight hydrate**: `POST /v1/fleet/warm` auto-publishes refreshed cache volumes via `POST /v1/caches/{key}/publish` (uploading `caches/v1/<key>.img.gz` before the SHA-256 manifest `caches/v1/<key>.json`). When `POST /v1/fleet/leases` places a lease requesting `cache_key` onto a cold host advertising `artifact_store_configured: true`, `pumice-hub` calls `POST /v1/caches/{key}/hydrate`, verifies compressed bounds and SHA-256, imports the read-only `0o444` base atomically, and attaches it to the sandbox. Operators can also trigger both manually via `pumice cache publish <key> --remote ...` and `pumice cache hydrate <key> --remote ...`.
+
+## 9. Native Hub TLS / mTLS & Prometheus Observability
+
+`pumice-hub` can terminate HTTPS and WebSocket (`wss://`) traffic directly with `rustls`, optionally verify client certificates (mTLS), and expose Prometheus metrics + structured security audit logs:
+
+```bash
+pumice-hub \
+  --bind 0.0.0.0:8444 \
+  --allow-remote \
+  --bootstrap-admin-token "$PUMICE_HUB_ADMIN_TOKEN" \
+  --tls-cert /etc/pumice/hub-fullchain.pem \
+  --tls-key /etc/pumice/hub-key.pem \
+  --tls-client-ca /etc/pumice/fleet-clients-ca.pem \
+  --metrics-bind 127.0.0.1:9091
+```
+
+- **Native TLS & mTLS**: `--tls-cert` + `--tls-key` enable HTTPS + `wss://` on `--bind`; adding `--tls-client-ca` enforces mutual TLS against that CA bundle (loopback or reverse-proxy setups without client certs omit `--tls-client-ca`).
+- **Prometheus & fleet metrics**: `--metrics-bind` serves unauthenticated Prometheus `0.0.4` gauges and counters (`pumice_hub_hosts_total`, `pumice_hub_hosts_tunnel_connected`, `pumice_hub_hosts_artifact_store_configured`, `pumice_hub_leases_created_total`, `pumice_hub_tunnels_events_total`, `pumice_hub_cache_hydrations_total`, `pumice_hub_oidc_verifications_total`) at `GET /metrics` (loopback-only unless `--allow-remote`). Fleet admins can also scrape `GET /v1/fleet/metrics` on the authenticated control plane.
+- **Structured audit logs**: Control-plane security and lifecycle events (host enrollment/drain/removal, lease create/release/reap, tunnel connect/reject/disconnect, OIDC verification denials) log under tracing target `pumice_hub::audit` without leaking bearer tokens or secrets.

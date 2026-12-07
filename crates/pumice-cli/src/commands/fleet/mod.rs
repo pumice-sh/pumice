@@ -121,7 +121,7 @@ pub(super) fn build_hub_client(target: &FleetTargetArgs) -> Result<RemoteHttpCli
     RemoteHttpClient::new_with_ca_cert(&conn.url, conn.token, conn.ca_cert)
 }
 
-pub(super) fn validate_path_segment<'a>(label: &str, value: &'a str) -> Result<&'a str> {
+pub(crate) fn validate_path_segment<'a>(label: &str, value: &'a str) -> Result<&'a str> {
     let trimmed = value.trim();
     if trimmed.is_empty()
         || trimmed != value

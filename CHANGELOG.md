@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Native `pumice-hub` TLS/mTLS, Prometheus Metrics, and Audit Logging (`crates/pumice-hub`)**:
+  - Optional native `rustls` TLS (`--tls-cert`, `--tls-key`, ALPN `http/1.1` for HTTPS + `wss://`) and optional mTLS client certificate verification (`--tls-client-ca`).
+  - Dedicated Prometheus `0.0.4` `/metrics` listener (`--metrics-bind`, loopback-restricted without `--allow-remote`) and admin-authenticated `GET /v1/fleet/metrics`.
+  - Structured `pumice_hub::audit` lifecycle/security event logging (tokens never logged) and `artifact_store_configured` visibility on `GET /v1/fleet/hosts`.
+- **Daemon OpenAPI 3.1.0 & CLI Operational Parity (`crates/pumiced`, `crates/pumice-cli`)**:
+  - Documented `POST /v1/caches/{key}/hydrate`, `POST /v1/caches/{key}/publish`, and `NodeStatusResponse.artifact_store_configured` in the `pumiced` OpenAPI 3.1.0 schema.
+  - Added `TUNNEL`/`S3` status columns to `pumice fleet host ls` and `inspect`, `pumice cache hydrate|publish` remote subcommands, and `--hub-tunnel-url` / `--hub-host-id` / `--hub-ca-cert` / private `0o600` `--hub-env-file` support on `pumice daemon install`.
+
 ## [0.7.0] - 2026-12-03
 
 "NAT Traversal & Cold-Node Lazy Hydration" release — adds host-initiated WebSocket reverse tunnels for NAT/firewalled KVM hosts, S3/R2 lazy CAS & CacheKey hydration, and strict SemVer 2.0.0 release validation.

@@ -25,6 +25,7 @@ use crate::auth::oidc::OidcVerifier;
 use crate::auth::tokens::{authenticate_static_token, token_sha256};
 use crate::config::HubConfig;
 use crate::host_client::HostHttpClient;
+use crate::metrics::{HubMetrics, emit_audit_event, render_prometheus_metrics};
 use crate::proxy::handle_lease_proxy;
 use crate::state::HostState;
 use crate::store::{ArtifactKind, FleetStore, StoreError, StoreResult};
@@ -39,6 +40,7 @@ pub struct HubState {
     pub bootstrap_digest: Option<[u8; 32]>,
     proxy_tokens: Arc<RwLock<HashMap<String, String>>>,
     artifact_store_hosts: Arc<RwLock<HashSet<String>>>,
+    metrics: Arc<HubMetrics>,
 }
 
 impl std::fmt::Debug for HubState {
@@ -68,6 +70,7 @@ impl HubState {
             bootstrap_digest,
             proxy_tokens: Arc::new(RwLock::new(HashMap::new())),
             artifact_store_hosts: Arc::new(RwLock::new(HashSet::new())),
+            metrics: Arc::new(HubMetrics::default()),
         }
     }
 
@@ -123,6 +126,12 @@ impl HubState {
             .read()
             .ok()
             .is_some_and(|g| g.contains(host_id))
+    }
+
+    /// Shared Prometheus metrics counters for this hub instance.
+    #[must_use]
+    pub fn metrics(&self) -> &HubMetrics {
+        &self.metrics
     }
 
     /// Access the shared reverse [`crate::tunnel::TunnelRegistry`].
@@ -266,6 +275,7 @@ pub fn build_router(state: HubState) -> Router {
     Router::new()
         .route("/v1/healthz", get(handle_healthz))
         .route("/v1/fleet/status", get(handle_fleet_status))
+        .route("/v1/fleet/metrics", get(handle_admin_metrics))
         .route("/v1/fleet/warm", post(warm::handle_warm_fleet))
         .route(
             "/v1/fleet/hosts",
@@ -316,6 +326,13 @@ pub fn build_router(state: HubState) -> Router {
             state.clone(),
             hub_auth_middleware,
         ))
+        .with_state(state)
+}
+
+/// Build the dedicated loopback-only router serving unauthenticated Prometheus `/metrics`.
+pub fn build_metrics_router(state: HubState) -> Router {
+    Router::new()
+        .route("/metrics", get(handle_prometheus_scrape))
         .with_state(state)
 }
 
@@ -372,13 +389,31 @@ async fn hub_auth_middleware(
             .verify_and_authorize(provided, state.store.as_ref())
             .await
         {
-            Ok(grant) => HubPrincipal::OidcWorkflow(grant),
+            Ok(grant) => {
+                HubMetrics::inc(&state.metrics().oidc_verified_ok);
+                HubPrincipal::OidcWorkflow(grant)
+            }
             Err(err) => {
+                HubMetrics::inc(&state.metrics().oidc_verified_denied);
+                emit_audit_event(
+                    "auth.oidc",
+                    "anonymous",
+                    req.uri().path(),
+                    "denied",
+                    "oidc_verification_failed",
+                );
                 return ApiError::unauthenticated(format!("OIDC auth failed: {err}"))
                     .into_response();
             }
         }
     } else {
+        emit_audit_event(
+            "auth.bearer",
+            "anonymous",
+            req.uri().path(),
+            "denied",
+            "invalid_bearer_token",
+        );
         return ApiError::unauthenticated("invalid bearer token").into_response();
     };
 
@@ -392,6 +427,32 @@ async fn handle_healthz() -> impl IntoResponse {
         "service": "pumice-hub",
         "version": env!("CARGO_PKG_VERSION"),
     }))
+}
+
+async fn handle_admin_metrics(
+    State(state): State<HubState>,
+    Extension(principal): Extension<HubPrincipal>,
+) -> Result<Response, ApiError> {
+    if !principal.is_admin() {
+        return Err(ApiError::forbidden("FleetAdmin privileges required"));
+    }
+    serve_metrics(&state).await
+}
+
+async fn handle_prometheus_scrape(State(state): State<HubState>) -> Result<Response, ApiError> {
+    serve_metrics(&state).await
+}
+
+async fn serve_metrics(state: &HubState) -> Result<Response, ApiError> {
+    let body = render_prometheus_metrics(state)
+        .await
+        .map_err(|e| ApiError::internal(format!("rendering metrics: {e}")))?;
+    let mut resp = Response::new(axum::body::Body::from(body));
+    resp.headers_mut().insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("text/plain; version=0.0.4; charset=utf-8"),
+    );
+    Ok(resp)
 }
 
 async fn handle_fleet_status(

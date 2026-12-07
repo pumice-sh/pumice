@@ -391,6 +391,36 @@ pub(super) fn insert_endpoint_schemas(s: &mut Map<String, Value>) {
             &["cache_key", "deleted"],
         ),
     );
+    s.insert(
+        "HydrateCacheResponse".into(),
+        obj_schema(
+            vec![
+                ("cache_key", str_s()),
+                ("status", str_s()),
+                ("cache", nullable_ref("CacheBaseInfo")),
+            ],
+            &["cache_key", "status"],
+        ),
+    );
+    s.insert(
+        "PublishCacheResponse".into(),
+        obj_schema(
+            vec![
+                ("cache_key", str_s()),
+                ("sha256", str_s()),
+                ("logical_bytes", int_s()),
+                ("compressed_bytes", int_s()),
+                ("updated_at_ms", int_s()),
+            ],
+            &[
+                "cache_key",
+                "sha256",
+                "logical_bytes",
+                "compressed_bytes",
+                "updated_at_ms",
+            ],
+        ),
+    );
 
     s.insert(
         "WorkspaceCommitInfo".into(),
@@ -916,6 +946,7 @@ pub(super) fn insert_endpoint_schemas(s: &mut Map<String, Value>) {
                 ("active_sandboxes", int_s()),
                 ("max_sandboxes", int_s()),
                 ("spare_pool_warm", int_s()),
+                ("artifact_store_configured", bool_s()),
                 (
                     "warm_checkpoints",
                     json!({ "type": "array", "items": ref_s("WarmCheckpointSummary") }),
@@ -937,6 +968,7 @@ pub(super) fn insert_endpoint_schemas(s: &mut Map<String, Value>) {
                 "active_sandboxes",
                 "max_sandboxes",
                 "spare_pool_warm",
+                "artifact_store_configured",
                 "warm_checkpoints",
                 "cache_keys",
             ],

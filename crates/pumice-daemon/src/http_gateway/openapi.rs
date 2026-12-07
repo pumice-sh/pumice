@@ -380,6 +380,12 @@ fn build_paths() -> Value {
         "/v1/caches/{key}": {
             "delete": op("deleteCache", "Delete an immutable 0o444 CoW cache base volume", vec![param_path("key", "Cache key")], None, "200", "DeleteCacheBaseResponse", false)
         },
+        "/v1/caches/{key}/hydrate": {
+            "post": op("hydrateCache", "Hydrate an immutable CoW cache base volume from the configured S3/R2 artifact store", vec![param_path("key", "Cache key")], None, "200", "HydrateCacheResponse", false)
+        },
+        "/v1/caches/{key}/publish": {
+            "post": op("publishCache", "Publish an immutable local CoW cache base volume to the configured S3/R2 artifact store", vec![param_path("key", "Cache key")], None, "200", "PublishCacheResponse", false)
+        },
         "/v1/workspaces/branches": {
             "get": op("listWorkspaceBranches", "List CAS workspace branches", vec![], None, "200", "ListWorkspaceBranchesResponse", false)
         },

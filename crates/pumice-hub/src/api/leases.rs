@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 use crate::auth::HubPrincipal;
 use crate::host_client::{CreateHostSandboxReq, HostSandboxDiskReq, MintHostLeaseTokenReq};
+use crate::metrics::{HubMetrics, emit_audit_event};
 use crate::scheduler::{HostCandidate, PlacementRequest, select_host};
 use crate::state::{AccessMode, CacheMode, LeaseState};
 use crate::store::{LeaseRecord, NewLeaseRecord, now_unix_ms};
@@ -369,6 +370,14 @@ pub(super) async fn handle_create_lease(
     ) {
         Ok(dec) => dec,
         Err(err) => {
+            HubMetrics::inc(&state.metrics().leases_created_no_host);
+            emit_audit_event(
+                "lease.create",
+                &principal.audit_actor(),
+                &lease.lease_id,
+                "no_host",
+                &err.to_string(),
+            );
             let id = lease.lease_id.clone();
             let _ = state
                 .store_call(move |s| {
@@ -403,11 +412,18 @@ pub(super) async fn handle_create_lease(
         (Some(_), true) => true,
         (Some(ck), false) if state.host_has_artifact_store(&host.host_id) => {
             match state.http.hydrate_cache_base(&host, ck).await {
-                Ok(resp) if resp.status == "hydrated" || resp.status == "local_hit" => {
+                Ok(resp) if resp.status == "hydrated" => {
+                    HubMetrics::inc(&state.metrics().cache_hydrations_hydrated);
+                    hydrated_from_s3 = true;
+                    true
+                }
+                Ok(resp) if resp.status == "local_hit" => {
+                    HubMetrics::inc(&state.metrics().cache_hydrations_local_hit);
                     hydrated_from_s3 = true;
                     true
                 }
                 Ok(resp) => {
+                    HubMetrics::inc(&state.metrics().cache_hydrations_not_found);
                     tracing::debug!(
                         host_id = %host.host_id,
                         cache_key = %ck,
@@ -417,6 +433,7 @@ pub(super) async fn handle_create_lease(
                     false
                 }
                 Err(err) => {
+                    HubMetrics::inc(&state.metrics().cache_hydrations_error);
                     warn!(
                         host_id = %host.host_id,
                         cache_key = %ck,
@@ -460,6 +477,7 @@ pub(super) async fn handle_create_lease(
     let sandbox_id = match sandbox_res {
         Ok(id) => id,
         Err(err) => {
+            HubMetrics::inc(&state.metrics().leases_created_error);
             let lid = placed.lease_id.clone();
             let _ = state
                 .store_call(move |s| {
@@ -496,6 +514,7 @@ pub(super) async fn handle_create_lease(
     let minted = match mint_res {
         Ok(m) => m,
         Err(err) => {
+            HubMetrics::inc(&state.metrics().leases_created_error);
             if let Err(rm_err) = state.http.remove_sandbox(&host, &sandbox_id).await {
                 warn!(sandbox_id = %sandbox_id, error = %rm_err, "failed cleanup after lease token mint error");
             }
@@ -540,6 +559,15 @@ pub(super) async fn handle_create_lease(
             sandbox_id,
             lease_token: minted.token,
         },
+    );
+
+    HubMetrics::inc(&state.metrics().leases_created_ok);
+    emit_audit_event(
+        "lease.create",
+        &principal.audit_actor(),
+        &running.lease_id,
+        "ok",
+        &host.host_id,
     );
 
     Ok((
@@ -630,6 +658,14 @@ pub(super) async fn handle_release_lease(
         .store_call(move |s| s.transition_lease_state(&id, lease.state, final_state))
         .await
         .map_err(ApiError::from_store)?;
+    HubMetrics::inc(&state.metrics().leases_released);
+    emit_audit_event(
+        "lease.release",
+        &principal.audit_actor(),
+        &updated.lease_id,
+        "ok",
+        "",
+    );
     Ok(JsonResp(serde_json::json!({
         "released": true,
         "state": updated.state

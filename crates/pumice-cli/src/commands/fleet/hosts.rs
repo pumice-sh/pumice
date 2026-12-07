@@ -123,6 +123,10 @@ struct HostSummaryResp {
     max_sandboxes: u32,
     spare_pool_warm: u64,
     ficlone_supported: bool,
+    #[serde(default)]
+    tunnel_connected: bool,
+    #[serde(default)]
+    artifact_store_configured: bool,
     last_heartbeat_ms: Option<u64>,
     created_at_ms: u64,
     warm_c0_hashes: Vec<String>,
@@ -224,12 +228,18 @@ async fn run_ls(ctx: &CommandContext, args: HostTargetArgs) -> Result<ExitCode> 
     }
 
     println!(
-        "{:<18} {:<16} {:<9} {:<9} {:<16} LABELS",
-        "HOST_ID", "STATE", "ARCH", "SANDBOXES", "MEM_AVAIL/TOTAL"
+        "{:<18} {:<16} {:<9} {:<9} {:<16} {:<7} {:<4} LABELS",
+        "HOST_ID", "STATE", "ARCH", "SANDBOXES", "MEM_AVAIL/TOTAL", "TUNNEL", "S3"
     );
     for h in &resp.hosts {
         let sbs = format!("{}/{}", h.active_sandboxes, h.max_sandboxes);
         let mem = format!("{}/{} MiB", h.mem_available_mib, h.mem_total_mib);
+        let tunnel = if h.tunnel_connected { "yes" } else { "-" };
+        let s3 = if h.artifact_store_configured {
+            "yes"
+        } else {
+            "-"
+        };
         let labels = if h.labels.is_empty() {
             "-".to_owned()
         } else {
@@ -240,8 +250,8 @@ async fn run_ls(ctx: &CommandContext, args: HostTargetArgs) -> Result<ExitCode> 
                 .join(",")
         };
         println!(
-            "{:<18} {:<16} {:<9} {:<9} {:<16} {labels}",
-            h.host_id, h.state, h.arch, sbs, mem
+            "{:<18} {:<16} {:<9} {:<9} {:<16} {:<7} {:<4} {labels}",
+            h.host_id, h.state, h.arch, sbs, mem, tunnel, s3
         );
     }
     Ok(ExitCode::SUCCESS)
@@ -272,6 +282,8 @@ async fn run_inspect(ctx: &CommandContext, args: HostIdArgs) -> Result<ExitCode>
             host.mem_available_mib, host.mem_total_mib, host.mem_reserve_mib
         );
         println!("FICLONE:          {}", host.ficlone_supported);
+        println!("Tunnel connected: {}", host.tunnel_connected);
+        println!("Artifact store:   {}", host.artifact_store_configured);
         println!("Warm C0 hashes:   {}", host.warm_c0_hashes.len());
         println!("Cache keys:       {}", host.cache_keys.len());
     }

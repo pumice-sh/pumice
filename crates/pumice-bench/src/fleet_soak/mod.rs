@@ -267,6 +267,10 @@ pub(crate) async fn run_fleet_soak(cfg: FleetSoakConfig) -> Result<FleetSoakRepo
         oidc_audience: DEFAULT_GITHUB_OIDC_AUDIENCE.to_owned(),
         require_kvm_ready: true,
         jwks_refresh_cooldown_secs: 30,
+        tls_cert: None,
+        tls_key: None,
+        tls_client_ca: None,
+        metrics_bind: None,
     };
     let srv = HubServer::bind(hub_cfg).await?;
     let hub_addr = srv.local_addr();
