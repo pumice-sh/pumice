@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pumice"
-version = "0.7.0"
+version = "0.8.0"
 description = "Thin sync & async Python gRPC SDK for the Pumice microVM fork/rollback sandbox engine."
 readme = "README.md"
 license = { text = "Apache-2.0" }

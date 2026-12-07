@@ -45,7 +45,7 @@ Zero-root installer for Pumice release tarballs.
 Pulls from ${RELEASES_BASE} and verifies SHA256SUMS before installing.
 
 Options:
-  --version <ver>      Release version or tag (e.g. 0.7.0 or v0.7.0; default: latest)
+  --version <ver>      Release version or tag (e.g. 0.8.0 or v0.8.0; default: latest)
   --prefix <dir>       Install prefix (default: ${DEFAULT_PREFIX})
                        Binaries install to <prefix>/bin
   --with-assets        Also download and verify prebuilt Linux guest assets (vmlinux + rootfs)
@@ -259,8 +259,8 @@ else
     if [ "${DRY_RUN}" -eq 1 ]; then
         TAG="$(resolve_latest_tag || true)"
         if [ -z "${TAG}" ]; then
-            warn "No published release resolved from ${RELEASES_BASE}; previewing v0.7.0 target layout"
-            TAG="v0.7.0"
+            warn "No published release resolved from ${RELEASES_BASE}; previewing v0.8.0 target layout"
+            TAG="v0.8.0"
         fi
         CLEAN_VER="$(normalize_version "${TAG}")"
     else

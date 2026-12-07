@@ -18,7 +18,7 @@ default-members = [
 resolver = "2"
 
 [workspace.package]
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 rust-version = "1.99.1"
 license = "Apache-2.0"
@@ -26,14 +26,14 @@ homepage = "https://pumice.sh"
 repository = "https://github.com/pumice-sh/pumice"
 
 [workspace.dependencies]
-pumice-cas = { version = "0.7.0", path = "crates/pumice-cas" }
-pumice-daemon = { version = "0.7.0", path = "crates/pumice-daemon" }
-pumice-disk = { version = "0.7.0", path = "crates/pumice-disk" }
-pumice-hub = { version = "0.7.0", path = "crates/pumice-hub" }
-pumice-proto = { version = "0.7.0", path = "crates/pumice-proto", default-features = false }
-pumice-proxy = { version = "0.7.0", path = "crates/pumice-proxy" }
-pumice-s3 = { version = "0.7.0", path = "crates/pumice-s3" }
-pumice-tunnel = { version = "0.7.0", path = "crates/pumice-tunnel" }
+pumice-cas = { version = "0.8.0", path = "crates/pumice-cas" }
+pumice-daemon = { version = "0.8.0", path = "crates/pumice-daemon" }
+pumice-disk = { version = "0.8.0", path = "crates/pumice-disk" }
+pumice-hub = { version = "0.8.0", path = "crates/pumice-hub" }
+pumice-proto = { version = "0.8.0", path = "crates/pumice-proto", default-features = false }
+pumice-proxy = { version = "0.8.0", path = "crates/pumice-proxy" }
+pumice-s3 = { version = "0.8.0", path = "crates/pumice-s3" }
+pumice-tunnel = { version = "0.8.0", path = "crates/pumice-tunnel" }
 
 anyhow = "1.0.105"
 aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys"] }

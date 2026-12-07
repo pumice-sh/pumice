@@ -697,12 +697,12 @@ jobs:
           }))
           PY
           bash tools/pumice-release/package-assets.sh \
-            --version 0.7.0 \
+            --version 0.8.0 \
             --arch x86_64 \
             --assets-dir "${TMP_FIXTURE}/assets" \
             --output-dir "${TMP_FIXTURE}/out" \
             --verify
-          sh site/install.sh --version 0.7.0 --with-assets --dry-run >/dev/null
+          sh site/install.sh --version 0.8.0 --with-assets --dry-run >/dev/null
 
   alls-green:
     name: CI Status
