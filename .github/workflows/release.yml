@@ -58,7 +58,7 @@ jobs:
             musl_dir: x86_64-linux-musl
             gnu_arch: x86_64-linux-gnu
           - arch: aarch64
-            runner: ubuntu-24.04-arm
+            runner: ubuntu-26.04-arm
             musl_target: aarch64-unknown-linux-musl
             musl_dir: aarch64-linux-musl
             gnu_arch: aarch64-linux-gnu
@@ -125,7 +125,7 @@ jobs:
             musl_dir: x86_64-linux-musl
             gnu_arch: x86_64-linux-gnu
           - arch: aarch64
-            runner: ubuntu-24.04-arm
+            runner: ubuntu-26.04-arm
             musl_target: aarch64-unknown-linux-musl
             musl_dir: aarch64-linux-musl
             gnu_arch: aarch64-linux-gnu
