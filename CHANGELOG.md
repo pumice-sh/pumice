@@ -15,6 +15,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Daemon OpenAPI 3.1.0 & CLI Operational Parity (`crates/pumiced`, `crates/pumice-cli`)**:
   - Documented `POST /v1/caches/{key}/hydrate`, `POST /v1/caches/{key}/publish`, and `NodeStatusResponse.artifact_store_configured` in the `pumiced` OpenAPI 3.1.0 schema.
   - Added `TUNNEL`/`S3` status columns to `pumice fleet host ls` and `inspect`, `pumice cache hydrate|publish` remote subcommands, and `--hub-tunnel-url` / `--hub-host-id` / `--hub-ca-cert` / private `0o600` `--hub-env-file` support on `pumice daemon install`.
+- **Streaming Tunnel Proxy & Fleet MCP Bridge (`crates/pumice-tunnel`, `pumiced`, `pumice-hub`, `pumice-cli`)**:
+  - Extended `pumice-tunnel` (`ResponseStart`, `ResponseChunk`, `ResponseEnd`, `Cancel` binary frames), `pumiced::hub_tunnel`, and `pumice-hub`'s lease reverse proxy (`StreamProxyBody`) to stream `application/x-ndjson` and `text/event-stream` responses incrementally across both tunneled and direct hosts with downstream-drop upstream cancellation.
+  - Added `pumice mcp --hub` and `pumice mcp config --hub` (`--hub-profile`, `--lease-id`, `--label`, `--branch`, `--cache-key`, `--keep-lease`) to bridge stdio JSON-RPC to `POST /v1/fleet/leases/{id}/proxy/mcp` with automatic ephemeral lease lifecycle management.
 
 ## [0.7.0] - 2026-12-03
 

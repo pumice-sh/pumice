@@ -7,6 +7,7 @@ pub mod host_client;
 pub mod metrics;
 pub mod poller;
 pub mod proxy;
+mod proxy_body;
 pub mod scheduler;
 pub mod state;
 pub mod store;

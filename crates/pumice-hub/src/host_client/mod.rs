@@ -30,6 +30,12 @@ use tokio::net::TcpStream;
 use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
 
+use std::io;
+use tokio::sync::mpsc;
+
+use crate::proxy_body::{
+    StreamChunkRx, StreamProxyBody, StreamingHttpResponse, is_safe_proxy_response_header,
+};
 use crate::store::HostRecord;
 use crate::tunnel::{TunnelRegistry, is_tunnel_endpoint};
 
@@ -462,11 +468,11 @@ impl HostHttpClient {
         Ok(())
     }
 
-    /// Proxy a validated lease request to `host` using the lease's scoped bearer token.
+    /// Proxy a validated lease request to `host` preserving streaming responses incrementally.
     ///
     /// # Errors
-    /// Returns an error on connection, TLS, or timeout failures.
-    pub async fn forward_proxy(
+    /// Returns an error on connection, TLS, or initial-header timeout failures.
+    pub async fn forward_proxy_stream(
         &self,
         host: &HostRecord,
         method: Method,
@@ -474,14 +480,32 @@ impl HostHttpClient {
         lease_bearer: &str,
         content_type: Option<&str>,
         body: Bytes,
-    ) -> Result<RawHttpResponse> {
-        self.send_to_host(
-            host,
+    ) -> Result<StreamingHttpResponse> {
+        if is_tunnel_endpoint(&host.endpoint_url) || self.tunnels.is_connected(&host.host_id) {
+            return self
+                .tunnels
+                .send_request_stream(
+                    &host.host_id,
+                    method,
+                    path_and_query,
+                    Some(lease_bearer),
+                    content_type,
+                    Some(body),
+                    self.request_timeout,
+                    MAX_PROXY_RESPONSE_BYTES,
+                )
+                .await;
+        }
+
+        let url = join_endpoint(&host.endpoint_url, path_and_query)?;
+        send_http_request_stream(
+            &url,
             method,
-            path_and_query,
             Some(lease_bearer),
+            host.ca_cert_pem.as_deref(),
             content_type,
             Some(body),
+            self.connect_timeout,
             self.request_timeout,
             MAX_PROXY_RESPONSE_BYTES,
         )
@@ -619,6 +643,162 @@ pub(super) async fn send_http_request(
         .map_err(|_| anyhow!("HTTP request to {authority_str} timed out"))?;
     conn_task.abort();
     res
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal single-hop streaming transport helper shared across proxy paths"
+)]
+async fn send_http_request_stream(
+    url: &str,
+    method: Method,
+    bearer_token: Option<&str>,
+    ca_cert_pem: Option<&str>,
+    content_type: Option<&str>,
+    body: Option<Bytes>,
+    connect_timeout: Duration,
+    header_timeout: Duration,
+    max_response_bytes: usize,
+) -> Result<StreamingHttpResponse> {
+    let uri: Uri = url
+        .parse()
+        .with_context(|| format!("invalid URL `{url}`"))?;
+    let scheme = uri
+        .scheme_str()
+        .ok_or_else(|| anyhow!("URL `{url}` missing scheme"))?;
+    if scheme != "http" && scheme != "https" {
+        bail!("unsupported URL scheme `{scheme}`");
+    }
+    let authority = uri
+        .authority()
+        .ok_or_else(|| anyhow!("URL `{url}` missing authority"))?;
+    if authority.as_str().contains('@') {
+        bail!("URL `{url}` must not embed credentials");
+    }
+    let raw_host = authority.host();
+    if raw_host.is_empty() {
+        bail!("URL `{url}` has an empty host");
+    }
+    let host = raw_host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_owned();
+    let default_port = if scheme == "https" { 443 } else { 80 };
+    let port = authority.port_u16().unwrap_or(default_port);
+    let authority_str = authority.as_str().to_owned();
+    let path_and_query = uri
+        .path_and_query()
+        .map_or("/", http::uri::PathAndQuery::as_str);
+
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(path_and_query)
+        .header(HOST, authority_str.as_str())
+        .header(ACCEPT, "*/*");
+    if let Some(ct) = content_type {
+        builder = builder.header(CONTENT_TYPE, ct);
+    }
+    if let Some(tok) = bearer_token {
+        let hdr = HeaderValue::from_str(&format!("Bearer {tok}"))
+            .map_err(|_| anyhow!("bearer token contains invalid header characters"))?;
+        builder = builder.header(AUTHORIZATION, hdr);
+    }
+    let req = builder
+        .body(Full::new(body.unwrap_or_default()))
+        .context("build HTTP request")?;
+
+    let stream = connect_stream(scheme, &host, port, ca_cert_pem, connect_timeout).await?;
+    let (mut sender, conn) = timeout(connect_timeout, http1::handshake(TokioIo::new(stream)))
+        .await
+        .map_err(|_| anyhow!("HTTP/1.1 handshake with {authority_str} timed out"))?
+        .with_context(|| format!("HTTP/1.1 handshake with {authority_str} failed"))?;
+
+    let conn_task = tokio::spawn(async move {
+        let _ = conn.await;
+    });
+    let conn_abort = conn_task.abort_handle();
+
+    let resp = match timeout(header_timeout, sender.send_request(req)).await {
+        Ok(Ok(r)) => r,
+        Ok(Err(err)) => {
+            conn_abort.abort();
+            return Err(err).with_context(|| format!("HTTP request to {authority_str} failed"));
+        }
+        Err(_) => {
+            conn_abort.abort();
+            bail!("HTTP request to {authority_str} timed out waiting for response headers");
+        }
+    };
+
+    let status = resp.status();
+    let declared_len = resp
+        .headers()
+        .get(CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok());
+    if let Some(declared) = declared_len
+        && usize::try_from(declared).is_ok_and(|n| n > max_response_bytes)
+    {
+        conn_abort.abort();
+        bail!("upstream response length {declared} exceeds {max_response_bytes} bytes");
+    }
+
+    let mut headers = Vec::new();
+    for (name, val) in resp.headers() {
+        if is_safe_proxy_response_header(name.as_str())
+            && let Ok(s) = val.to_str()
+        {
+            headers.push((name.as_str().to_owned(), s.to_owned()));
+        }
+    }
+
+    let (tx, rx) = mpsc::channel::<std::result::Result<Bytes, io::Error>>(32);
+    let mut body_stream = resp.into_body();
+    let conn_abort_pump = conn_abort.clone();
+    let pump_task = tokio::spawn(async move {
+        let _sender = sender;
+        let mut total = 0_usize;
+        while let Some(frame_res) = body_stream.frame().await {
+            match frame_res {
+                Ok(frame) => {
+                    if let Some(chunk) = frame.data_ref() {
+                        total = total.saturating_add(chunk.len());
+                        if total > max_response_bytes {
+                            let _ = tx
+                                .send(Err(io::Error::new(
+                                    io::ErrorKind::InvalidData,
+                                    format!(
+                                        "upstream response exceeded {max_response_bytes} bytes"
+                                    ),
+                                )))
+                                .await;
+                            break;
+                        }
+                        if !chunk.is_empty() && tx.send(Ok(chunk.clone())).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+                Err(err) => {
+                    let _ = tx.send(Err(io::Error::other(err))).await;
+                    break;
+                }
+            }
+        }
+        conn_abort_pump.abort();
+    });
+    let pump_abort = pump_task.abort_handle();
+    let on_cancel: Box<dyn FnOnce() + Send> = Box::new(move || {
+        pump_abort.abort();
+        conn_abort.abort();
+    });
+    let body =
+        StreamProxyBody::new(StreamChunkRx::Bounded(rx), declared_len, on_cancel).into_axum_body();
+    Ok(StreamingHttpResponse {
+        status,
+        headers,
+        body,
+    })
 }
 
 async fn connect_stream(

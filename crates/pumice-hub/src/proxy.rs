@@ -4,8 +4,8 @@ use axum::Extension;
 use axum::body::Bytes;
 use axum::extract::{Path, Request, State};
 use axum::http::header::CONTENT_TYPE;
-use axum::http::{HeaderValue, Method, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::http::{HeaderName, HeaderValue, Method, StatusCode};
+use axum::response::Response;
 
 use crate::auth::HubPrincipal;
 use crate::state::{AccessMode, LeaseState};
@@ -162,7 +162,7 @@ pub(super) async fn handle_lease_proxy(
 
     let upstream = state
         .http
-        .forward_proxy(
+        .forward_proxy_stream(
             &host,
             method,
             &path_and_query,
@@ -173,11 +173,15 @@ pub(super) async fn handle_lease_proxy(
         .await
         .map_err(|e| ApiError::bad_gateway(format!("upstream proxy call failed: {e}")))?;
 
-    let mut resp = (upstream.status, upstream.body).into_response();
-    if let Some(ct) = upstream.content_type
-        && let Ok(val) = HeaderValue::from_str(&ct)
-    {
-        resp.headers_mut().insert(CONTENT_TYPE, val);
+    let mut resp = Response::new(upstream.body);
+    *resp.status_mut() = upstream.status;
+    for (name, val) in upstream.headers {
+        if let (Ok(hn), Ok(hv)) = (
+            HeaderName::from_bytes(name.as_bytes()),
+            HeaderValue::from_str(&val),
+        ) {
+            resp.headers_mut().append(hn, hv);
+        }
     }
     Ok(resp)
 }

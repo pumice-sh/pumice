@@ -4,6 +4,7 @@
 //! Every line emitted on `stdout` is a single valid JSON-RPC 2.0 frame; all diagnostics go
 //! exclusively to `stderr`.
 
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -20,6 +21,9 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::commands::CommandContext;
 use crate::commands::daemon::ensure_daemon_running;
+use crate::commands::parse_key_val;
+use crate::commands::token::parse_ttl_secs;
+use crate::mcp_hub::HubMcpOptions;
 use crate::mcp_tools::{
     DEFAULT_MAX_OUTPUT_BYTES, agent_tool_definitions, dispatch_agent_tool_call, dispatch_tool_call,
     is_agent_tool, tool_definitions,
@@ -80,6 +84,58 @@ pub struct McpArgs {
     /// Named remote profile from `pumice remote` config (or `PUMICE_PROFILE`) for remote MCP bridging.
     #[arg(long, env = "PUMICE_PROFILE", global = true)]
     pub remote_profile: Option<String>,
+
+    /// `pumice-hub` fleet control-plane URL for fleet-leased MCP bridging (`POST /v1/fleet/leases/{id}/proxy/mcp`).
+    #[arg(long, env = "PUMICE_HUB_URL", global = true)]
+    pub hub: Option<String>,
+
+    /// Fleet bearer token for `--hub` authentication (never logged).
+    #[arg(long, env = "PUMICE_HUB_TOKEN", global = true)]
+    pub hub_token: Option<String>,
+
+    /// Custom PEM root CA certificate file for `https://` `--hub` TLS verification.
+    #[arg(long, env = "PUMICE_HUB_CA_CERT", value_name = "PATH", global = true, value_parser = ca_cert_value_parser())]
+    pub hub_ca_cert: Option<PathBuf>,
+
+    /// Named hub profile from `pumice remote` config (or `PUMICE_HUB_PROFILE`).
+    #[arg(long, env = "PUMICE_HUB_PROFILE", global = true)]
+    pub hub_profile: Option<String>,
+
+    /// Attach to an existing running Hub lease ID (with `allow_mcp = true`) instead of creating a new lease.
+    #[arg(long, global = true)]
+    pub lease_id: Option<String>,
+
+    /// Host selector labels for ephemeral `--hub` lease creation (`KEY=VALUE`, repeatable).
+    #[arg(long = "label", value_name = "KEY=VALUE", global = true, value_parser = parse_key_val)]
+    pub labels: Vec<(String, String)>,
+
+    /// CAS workspace branch for ephemeral `--hub` lease creation.
+    #[arg(long, global = true)]
+    pub branch: Option<String>,
+
+    /// Optional immutable cache base key for ephemeral `--hub` lease creation.
+    #[arg(long, global = true)]
+    pub cache_key: Option<String>,
+
+    /// Guest mount path for `--cache-key` during ephemeral `--hub` lease creation.
+    #[arg(long, global = true)]
+    pub cache_mount: Option<String>,
+
+    /// MicroVM vCPU count override for ephemeral `--hub` lease creation.
+    #[arg(long, global = true)]
+    pub vcpu: Option<u32>,
+
+    /// MicroVM memory MiB override for ephemeral `--hub` lease creation.
+    #[arg(long, global = true)]
+    pub mem_mib: Option<u64>,
+
+    /// Ephemeral `--hub` lease TTL (`3600`, `30m`, `1h`).
+    #[arg(long, value_name = "SECS|DURATION", global = true, value_parser = parse_ttl_secs)]
+    pub ttl: Option<u64>,
+
+    /// Do not delete an auto-created ephemeral `--hub` lease when the MCP client disconnects.
+    #[arg(long, global = true)]
+    pub keep_lease: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -178,11 +234,52 @@ pub async fn execute(ctx: &CommandContext, args: McpArgs) -> Result<ExitCode> {
     let token = ignore_empty_env_str(args.token, "PUMICE_AGENT_TOKEN");
     let ca_cert = ignore_empty_env_path(args.ca_cert, "PUMICE_CA_CERT");
     let explicit_profile = ignore_empty_env_str(args.remote_profile, "PUMICE_PROFILE");
+
+    let hub_url = ignore_empty_env_str(args.hub, "PUMICE_HUB_URL");
+    let hub_token = ignore_empty_env_str(args.hub_token, "PUMICE_HUB_TOKEN");
+    let hub_ca_cert = ignore_empty_env_path(args.hub_ca_cert, "PUMICE_HUB_CA_CERT");
+    let hub_profile = ignore_empty_env_str(args.hub_profile, "PUMICE_HUB_PROFILE");
+    let hub_mode = hub_url.is_some() || hub_profile.is_some() || args.lease_id.is_some();
+
+    if hub_mode && (remote_url.is_some() || explicit_profile.is_some()) {
+        bail!(
+            "--hub/--hub-profile/--lease-id cannot be combined with --remote-url/--remote-profile"
+        );
+    }
+
+    if hub_mode {
+        let mut labels = BTreeMap::new();
+        for (k, v) in args.labels {
+            labels.insert(k, v);
+        }
+        let hub_opts = HubMcpOptions {
+            hub_url,
+            hub_token,
+            hub_ca_cert,
+            hub_profile,
+            lease_id: args.lease_id,
+            labels,
+            branch: args.branch,
+            cache_key: args.cache_key,
+            cache_mount: args.cache_mount,
+            vcpu: args.vcpu,
+            mem_mib: args.mem_mib,
+            ttl_secs: args.ttl,
+            keep_lease: args.keep_lease,
+        };
+        if let Some(McpAction::Config(cfg)) = args.action {
+            return crate::mcp_hub::execute_hub_mcp_config(ctx, &cfg, &hub_opts);
+        }
+        let stdin = BufReader::new(tokio::io::stdin());
+        let stdout = tokio::io::stdout();
+        return crate::mcp_hub::execute_hub_mcp(hub_opts, stdin, stdout).await;
+    }
+
     let remote_profile =
         resolve_default_remote_profile_from_project(remote_url.as_deref(), explicit_profile)?;
 
     if let Some(McpAction::Config(cfg)) = args.action {
-        return execute_config(ctx, cfg, remote_url, token, ca_cert, remote_profile);
+        return execute_config(ctx, &cfg, remote_url, token, ca_cert, remote_profile);
     }
 
     if let Some(conn) =
@@ -683,15 +780,15 @@ fn jsonrpc_error(id: Value, code: i64, message: String) -> Value {
 }
 
 #[derive(Debug, Serialize)]
-struct McpServerEntry {
-    command: &'static str,
-    args: Vec<String>,
-    env: std::collections::BTreeMap<&'static str, String>,
+pub(crate) struct McpServerEntry {
+    pub(crate) command: &'static str,
+    pub(crate) args: Vec<String>,
+    pub(crate) env: BTreeMap<&'static str, String>,
 }
 
 fn execute_config(
     ctx: &CommandContext,
-    args: McpConfigArgs,
+    args: &McpConfigArgs,
     remote_url: Option<String>,
     token: Option<String>,
     ca_cert: Option<PathBuf>,
@@ -721,7 +818,7 @@ fn execute_config(
         mcp_args.push(ca_cert.display().to_string());
     }
 
-    let mut env = std::collections::BTreeMap::new();
+    let mut env = BTreeMap::new();
     env.insert("PUMICE_AGENT_TOKEN", token_value);
 
     let entry = McpServerEntry {
@@ -730,6 +827,14 @@ fn execute_config(
         env,
     };
 
+    emit_mcp_config(ctx, args, &entry)
+}
+
+pub(crate) fn emit_mcp_config(
+    ctx: &CommandContext,
+    args: &McpConfigArgs,
+    entry: &McpServerEntry,
+) -> Result<ExitCode> {
     match args.client {
         McpClientKind::ClaudeCode | McpClientKind::Cursor | McpClientKind::Generic => {
             let payload = json!({
@@ -740,7 +845,7 @@ fn execute_config(
             print_json(&payload)?;
         }
         McpClientKind::Codex => {
-            let toml = render_codex_toml(&entry);
+            let toml = render_codex_toml(entry);
             if ctx.json {
                 let payload = json!({
                     "client": "codex",
@@ -949,5 +1054,59 @@ mod tests {
                 .as_deref(),
             Some("explicit")
         );
+    }
+
+    #[test]
+    fn mcp_hub_flags_and_config_subcommand_parse() {
+        let parsed = Cli::try_parse_from([
+            "pumice",
+            "mcp",
+            "--hub",
+            "https://hub.example:8444",
+            "--hub-token",
+            "tok",
+            "--label",
+            "tier=dev",
+            "--branch",
+            "pr/1",
+            "--ttl",
+            "30m",
+        ])
+        .unwrap();
+        match parsed.command {
+            Command::Mcp(m) => {
+                assert!(m.action.is_none());
+                assert_eq!(m.hub.as_deref(), Some("https://hub.example:8444"));
+                assert_eq!(m.hub_token.as_deref(), Some("tok"));
+                assert_eq!(m.labels, vec![("tier".to_owned(), "dev".to_owned())]);
+                assert_eq!(m.branch.as_deref(), Some("pr/1"));
+                assert_eq!(m.ttl, Some(1800));
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let cfg_parsed = Cli::try_parse_from([
+            "pumice",
+            "mcp",
+            "config",
+            "--client",
+            "codex",
+            "--hub",
+            "https://hub.example:8444",
+            "--label",
+            "tier=dev",
+        ])
+        .unwrap();
+        match cfg_parsed.command {
+            Command::Mcp(m) => {
+                assert_eq!(m.hub.as_deref(), Some("https://hub.example:8444"));
+                assert_eq!(m.labels, vec![("tier".to_owned(), "dev".to_owned())]);
+                match m.action {
+                    Some(McpAction::Config(c)) => assert_eq!(c.client, McpClientKind::Codex),
+                    other => panic!("unexpected action: {other:?}"),
+                }
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
     }
 }
