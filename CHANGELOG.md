@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-07
+
+"Production Ops, Streaming Tunnels & Multi-Arch Distribution" release — adds native TLS/mTLS & Prometheus observability for `pumice-hub`, streaming reverse-tunnel responses (`run/stream` & `pumice mcp --hub`), Linux `aarch64` bundles, prebuilt guest assets (`--with-assets`), and automated SDK publishing.
+
 ### Added
 
 - **Native `pumice-hub` TLS/mTLS, Prometheus Metrics, and Audit Logging (`crates/pumice-hub`)**:
@@ -21,6 +25,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Multi-Arch Release, Prebuilt Guest Assets & SDK Publishing Automation (`tools/pumice-release`, `site`, `.github/workflows`)**:
   - Added `tools/pumice-release/package-assets.sh` for deterministic, SHA-256 + 2 MiB-alignment verified guest asset archives (`pumice-assets-<ver>-linux-<arch>.tar.gz`) and `--with-assets` / `--assets-dir` support to `site/install.sh`.
   - Expanded `.github/workflows/release.yml` to build Linux `aarch64` bundles alongside `x86_64`, build/verify `x86_64` & `aarch64` guest kernel/rootfs asset archives (`ext4` + `erofs` with static `pumice-agent`), build/test Python & TypeScript SDK packages, and support opt-in OIDC Trusted Publishing to PyPI (`PUBLISH_PYPI`) and npm (`PUBLISH_NPM`).
+
+### Security
+
+- Upgraded `serde_json` from `1.0.154` to `1.0.157` across all workspace crates (`RUSTSEC-2026-0650` / `serde-rs/json#1382`).
 
 ## [0.7.0] - 2026-12-03
 

@@ -19,7 +19,7 @@ DEFAULT_VERSION="$(awk '
     }
 ' "${REPO_ROOT}/Cargo.toml")"
 if [[ -z "${DEFAULT_VERSION}" ]]; then
-    DEFAULT_VERSION="0.7.0"
+    DEFAULT_VERSION="0.8.0"
 fi
 
 normalize_arch() {

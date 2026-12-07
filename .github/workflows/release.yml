@@ -9,7 +9,7 @@ on:
       version:
         description: "Release version label without leading v (dry-run builds without creating a GitHub Release)"
         required: false
-        default: "0.7.0-dryrun"
+        default: "0.8.0-dryrun"
       skip_assets:
         description: "Skip slow guest kernel/rootfs asset builds on manual workflow_dispatch"
         required: false
