@@ -10,6 +10,11 @@ on:
         description: "Release version label without leading v (dry-run builds without creating a GitHub Release)"
         required: false
         default: "0.7.0-dryrun"
+      skip_assets:
+        description: "Skip slow guest kernel/rootfs asset builds on manual workflow_dispatch"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -38,11 +43,25 @@ jobs:
               --github-output "${GITHUB_OUTPUT}"
           fi
 
-  build-linux-x86_64:
-    name: Build Linux x86_64 Bundle
+  build-linux:
+    name: Build Linux ${{ matrix.arch }} Bundle
     needs: [validate-semver]
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+            musl_target: x86_64-unknown-linux-musl
+            musl_dir: x86_64-linux-musl
+            gnu_arch: x86_64-linux-gnu
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            musl_target: aarch64-unknown-linux-musl
+            musl_dir: aarch64-linux-musl
+            gnu_arch: aarch64-linux-gnu
     env:
       CARGO_TERM_COLOR: always
       RUSTUP_TOOLCHAIN: stable
@@ -54,39 +73,129 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends protobuf-compiler libseccomp-dev musl-tools linux-libc-dev
-          sudo mkdir -p /usr/include/x86_64-linux-musl
+          sudo mkdir -p "/usr/include/${{ matrix.musl_dir }}"
           for inc in linux asm-generic; do
-            if [[ ! -e "/usr/include/x86_64-linux-musl/${inc}" ]]; then
-              sudo ln -s "/usr/include/${inc}" "/usr/include/x86_64-linux-musl/${inc}"
+            if [[ ! -e "/usr/include/${{ matrix.musl_dir }}/${inc}" ]]; then
+              sudo ln -s "/usr/include/${inc}" "/usr/include/${{ matrix.musl_dir }}/${inc}"
             fi
           done
-          if [[ ! -e /usr/include/x86_64-linux-musl/asm ]]; then
-            sudo ln -s /usr/include/x86_64-linux-gnu/asm /usr/include/x86_64-linux-musl/asm
+          if [[ ! -e "/usr/include/${{ matrix.musl_dir }}/asm" ]]; then
+            sudo ln -s "/usr/include/${{ matrix.gnu_arch }}/asm" "/usr/include/${{ matrix.musl_dir }}/asm"
           fi
 
       - name: Setup Rust toolchain (with musl target)
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-unknown-linux-musl
+          targets: ${{ matrix.musl_target }}
 
       - name: Setup Rust cache
         uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: linux-${{ matrix.arch }}
 
-      - name: Package and verify Linux x86_64 release tarball
+      - name: Package and verify Linux ${{ matrix.arch }} release tarball
         run: |
           RAW_VER="${{ needs.validate-semver.outputs.version }}"
           bash tools/pumice-release/package-release.sh \
             --version "${RAW_VER}" \
-            --arch x86_64 \
+            --arch "${{ matrix.arch }}" \
             --output-dir release-artifacts \
             --skip-python \
             --verify
 
-      - name: Upload Linux x86_64 artifacts
+      - name: Upload Linux ${{ matrix.arch }} artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: release-linux-x86_64
-          path: release-artifacts/pumice-*-linux-x86_64.tar.gz*
+          name: release-linux-${{ matrix.arch }}
+          path: release-artifacts/pumice-*-linux-${{ matrix.arch }}.tar.gz*
+
+  build-assets:
+    name: Build Guest Assets (${{ matrix.arch }})
+    needs: [validate-semver]
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.skip_assets != true }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+            musl_target: x86_64-unknown-linux-musl
+            musl_dir: x86_64-linux-musl
+            gnu_arch: x86_64-linux-gnu
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            musl_target: aarch64-unknown-linux-musl
+            musl_dir: aarch64-linux-musl
+            gnu_arch: aarch64-linux-gnu
+    env:
+      CARGO_TERM_COLOR: always
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install kernel and rootfs build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison curl dwarves e2fsprogs erofs-utils fakeroot flex \
+            libelf-dev libssl-dev linux-libc-dev musl-tools protobuf-compiler xz-utils
+          sudo mkdir -p "/usr/include/${{ matrix.musl_dir }}"
+          for inc in linux asm-generic; do
+            if [[ ! -e "/usr/include/${{ matrix.musl_dir }}/${inc}" ]]; then
+              sudo ln -s "/usr/include/${inc}" "/usr/include/${{ matrix.musl_dir }}/${inc}"
+            fi
+          done
+          if [[ ! -e "/usr/include/${{ matrix.musl_dir }}/asm" ]]; then
+            sudo ln -s "/usr/include/${{ matrix.gnu_arch }}/asm" "/usr/include/${{ matrix.musl_dir }}/asm"
+          fi
+
+      - name: Setup Rust toolchain (with musl target)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.musl_target }}
+
+      - name: Setup Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: assets-agent-${{ matrix.arch }}
+
+      - name: Build static pumice-agent (${{ matrix.musl_target }})
+        run: cargo build --release --locked --target "${{ matrix.musl_target }}" -p pumice-agent
+
+      - name: Cache guest kernel build directory
+        uses: actions/cache@v4
+        with:
+          path: assets-cache
+          key: pumice-assets-${{ matrix.arch }}-${{ hashFiles('tools/pumice-assets/build-assets.sh', 'tools/pumice-assets/kernel.fragment', 'resources/guest_configs/microvm-kernel-ci-*.config') }}
+
+      - name: Build offline kernel and ext4+EROFS rootfs assets
+        run: |
+          bash tools/pumice-assets/build-assets.sh \
+            --arch "${{ matrix.arch }}" \
+            --rootfs-fs both \
+            --no-docker \
+            --agent-bin "build/cargo_target/${{ matrix.musl_target }}/release/pumice-agent" \
+            --output-dir assets-out \
+            --cache-dir assets-cache
+
+      - name: Package and verify guest assets archive
+        run: |
+          RAW_VER="${{ needs.validate-semver.outputs.version }}"
+          bash tools/pumice-release/package-assets.sh \
+            --version "${RAW_VER}" \
+            --arch "${{ matrix.arch }}" \
+            --assets-dir assets-out \
+            --output-dir release-artifacts \
+            --verify
+
+      - name: Upload guest assets artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-assets-${{ matrix.arch }}
+          path: release-artifacts/pumice-assets-*-linux-${{ matrix.arch }}.tar.gz*
 
   build-darwin:
     name: Build macOS CLI (${{ matrix.arch }})
@@ -159,9 +268,81 @@ jobs:
           name: release-darwin-${{ matrix.arch }}
           path: release-artifacts/pumice-*-darwin-${{ matrix.arch }}.tar.gz*
 
+  build-python-sdk:
+    name: Build & Test Python SDK
+    needs: [validate-semver]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: sdk/python
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v3
+        with:
+          enable-cache: true
+          cache-dependency-glob: sdk/python/uv.lock
+
+      - name: Install and test Python SDK
+        run: |
+          uv sync --frozen --extra dev
+          uv run --no-sync ruff check .
+          uv run --no-sync mypy src tests
+          uv run --no-sync pytest
+
+      - name: Build Python wheel and sdist
+        run: |
+          mkdir -p ../../release-python
+          uv build --no-create-gitignore --out-dir ../../release-python
+
+      - name: Upload Python SDK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-python-sdk
+          path: release-python/*
+
+  build-typescript-sdk:
+    name: Build & Test TypeScript SDK
+    needs: [validate-semver]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: sdk/typescript
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: sdk/typescript/package-lock.json
+
+      - name: Install, verify, and pack TypeScript SDK
+        run: |
+          npm ci
+          npm run format:check
+          npm run lint
+          npm run typecheck
+          npm run build
+          npm test
+          mkdir -p ../../release-ts
+          npm pack --pack-destination ../../release-ts
+
+      - name: Upload TypeScript SDK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-typescript-sdk
+          path: release-ts/*.tgz
+
   publish-release:
     name: Publish GitHub Release
-    needs: [validate-semver, build-linux-x86_64, build-darwin]
+    needs: [validate-semver, build-linux, build-darwin, build-assets, build-python-sdk, build-typescript-sdk]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
@@ -179,14 +360,80 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          sha256sum pumice-*.tar.gz > SHA256SUMS
+          find . -maxdepth 1 -type f ! -name 'SHA256SUMS' ! -name '*.sha256' -printf '%f\n' \
+            | LC_ALL=C sort \
+            | xargs sha256sum > SHA256SUMS
           EXTRA_FLAGS=()
           if [[ "${{ needs.validate-semver.outputs.prerelease }}" == "true" ]]; then
             EXTRA_FLAGS+=(--prerelease)
           fi
+          ASSETS=()
+          while IFS= read -r f; do
+            ASSETS+=("${f}")
+          done < <(find . -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort)
           gh release create "${GITHUB_REF_NAME}" \
             --repo "${GITHUB_REPOSITORY}" \
             --title "${GITHUB_REF_NAME}" \
             --generate-notes \
             "${EXTRA_FLAGS[@]}" \
-            pumice-*.tar.gz pumice-*.tar.gz.sha256 SHA256SUMS
+            "${ASSETS[@]}"
+
+  publish-pypi:
+    name: Publish Python SDK to PyPI
+    needs: [validate-semver, build-python-sdk, publish-release]
+    if: startsWith(github.ref, 'refs/tags/v') && vars.PUBLISH_PYPI == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/pumice
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Download Python distributions
+        uses: actions/download-artifact@v4
+        with:
+          name: release-python-sdk
+          path: release-python
+
+      - name: Publish to PyPI via Trusted Publishing
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: release-python/
+
+  publish-npm:
+    name: Publish TypeScript SDK to npm
+    needs: [validate-semver, build-typescript-sdk, publish-release]
+    if: startsWith(github.ref, 'refs/tags/v') && vars.PUBLISH_NPM == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: npm
+      url: https://www.npmjs.com/package/@pumice-sh/sdk
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          registry-url: https://registry.npmjs.org
+
+      - name: Download TypeScript tarball
+        uses: actions/download-artifact@v4
+        with:
+          name: release-typescript-sdk
+          path: release-ts
+
+      - name: Publish @pumice-sh/sdk to npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          TGZ="$(find release-ts -maxdepth 1 -name '*.tgz' | head -n 1)"
+          [[ -n "${TGZ}" ]] || { echo "Missing .tgz tarball in release-ts" >&2; exit 1; }
+          TAG_ARGS=()
+          if [[ "${{ needs.validate-semver.outputs.prerelease }}" == "true" ]]; then
+            TAG_ARGS+=(--tag next)
+          fi
+          npm publish "${TGZ}" --provenance --access public "${TAG_ARGS[@]}"

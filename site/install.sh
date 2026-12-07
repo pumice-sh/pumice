@@ -13,6 +13,8 @@ DEFAULT_PREFIX="${HOME}/.local"
 PREFIX="${DEFAULT_PREFIX}"
 VERSION=""
 DRY_RUN=0
+WITH_ASSETS=0
+ASSETS_DIR=""
 TMP_DIR=""
 
 cleanup() {
@@ -43,11 +45,13 @@ Zero-root installer for Pumice release tarballs.
 Pulls from ${RELEASES_BASE} and verifies SHA256SUMS before installing.
 
 Options:
-  --version <ver>   Release version or tag (e.g. 0.7.0 or v0.7.0; default: latest)
-  --prefix <dir>    Install prefix (default: ${DEFAULT_PREFIX})
-                    Binaries install to <prefix>/bin
-  --dry-run         Resolve target OS/arch/URLs and print planned actions only
-  -h, --help        Show this help and exit
+  --version <ver>      Release version or tag (e.g. 0.7.0 or v0.7.0; default: latest)
+  --prefix <dir>       Install prefix (default: ${DEFAULT_PREFIX})
+                       Binaries install to <prefix>/bin
+  --with-assets        Also download and verify prebuilt Linux guest assets (vmlinux + rootfs)
+  --assets-dir <dir>   Guest assets destination (default: <prefix>/share/pumice/assets/default)
+  --dry-run            Resolve target OS/arch/URLs and print planned actions only
+  -h, --help           Show this help and exit
 
 Platform note:
   Local microVM execution requires a Linux host with /dev/kvm (x86_64 or aarch64).
@@ -215,6 +219,15 @@ while [ "$#" -gt 0 ]; do
             PREFIX="$2"
             shift 2
             ;;
+        --with-assets)
+            WITH_ASSETS=1
+            shift
+            ;;
+        --assets-dir)
+            [ "$#" -ge 2 ] && [ -n "$2" ] || die "Option --assets-dir requires a non-empty argument"
+            ASSETS_DIR="$2"
+            shift 2
+            ;;
         --dry-run)
             DRY_RUN=1
             shift
@@ -265,6 +278,14 @@ TARBALL_NAME="${BUNDLE_NAME}.tar.gz"
 TARBALL_URL="${RELEASES_BASE}/download/${TAG}/${TARBALL_NAME}"
 TARBALL_SHA_URL="${TARBALL_URL}.sha256"
 
+if [ -z "${ASSETS_DIR}" ]; then
+    ASSETS_DIR="${PREFIX}/share/pumice/assets/default"
+fi
+ASSETS_BUNDLE_NAME="pumice-assets-${CLEAN_VER}-${OS}-${ARCH}"
+ASSETS_TARBALL_NAME="${ASSETS_BUNDLE_NAME}.tar.gz"
+ASSETS_URL="${RELEASES_BASE}/download/${TAG}/${ASSETS_TARBALL_NAME}"
+ASSETS_SHA_URL="${ASSETS_URL}.sha256"
+
 if [ "${DRY_RUN}" -eq 1 ]; then
     log "Dry-run mode: no files will be downloaded or modified."
     printf '  OS / Arch       : %s / %s\n' "${OS}" "${ARCH}"
@@ -272,6 +293,15 @@ if [ "${DRY_RUN}" -eq 1 ]; then
     printf '  Tarball URL     : %s\n' "${TARBALL_URL}"
     printf '  Checksum URL    : %s\n' "${TARBALL_SHA_URL}"
     printf '  Install prefix  : %s (binaries -> %s/bin)\n' "${PREFIX}" "${PREFIX}"
+    if [ "${WITH_ASSETS}" -eq 1 ]; then
+        if [ "${OS}" = "linux" ]; then
+            printf '  Assets URL      : %s\n' "${ASSETS_URL}"
+            printf '  Assets Checksum : %s\n' "${ASSETS_SHA_URL}"
+            printf '  Assets Dir      : %s\n' "${ASSETS_DIR}"
+        else
+            printf '  Assets          : skipped (macOS CLI only; guest assets apply to Linux hosts)\n'
+        fi
+    fi
     printf '  Verification    : verify tarball .sha256 (when present) and bundle SHA256SUMS\n'
     exit 0
 fi
@@ -336,4 +366,46 @@ else
     done
     [ -x "${PREFIX}/bin/pumice" ] || die "Expected binary 'pumice' was not found in ${BUNDLE_NAME}"
     log "Installed binaries to ${PREFIX}/bin"
+fi
+
+if [ "${WITH_ASSETS}" -eq 1 ]; then
+    if [ "${OS}" != "linux" ]; then
+        warn "Skipping --with-assets on ${OS}: prebuilt guest kernel/rootfs assets only run on Linux /dev/kvm hosts"
+    else
+        ASSETS_TARBALL_PATH="${TMP_DIR}/${ASSETS_TARBALL_NAME}"
+        ASSETS_SHA_PATH="${TMP_DIR}/${ASSETS_TARBALL_NAME}.sha256"
+        ASSETS_EXTRACT_DIR="${TMP_DIR}/assets-extract"
+
+        log "Downloading guest assets ${ASSETS_URL}..."
+        download_file "${ASSETS_URL}" "${ASSETS_TARBALL_PATH}" || die "Failed downloading guest assets from ${ASSETS_URL}"
+        download_file "${ASSETS_SHA_URL}" "${ASSETS_SHA_PATH}" || die "Failed downloading guest assets checksum from ${ASSETS_SHA_URL}"
+
+        log "Verifying ${ASSETS_TARBALL_NAME}.sha256..."
+        (
+            cd "${TMP_DIR}"
+            verify_sha256_file "${ASSETS_TARBALL_NAME}.sha256"
+        ) || die "Guest assets tarball checksum verification failed for ${ASSETS_TARBALL_NAME}"
+
+        mkdir -p "${ASSETS_EXTRACT_DIR}"
+        tar -xzf "${ASSETS_TARBALL_PATH}" -C "${ASSETS_EXTRACT_DIR}"
+        ASSETS_BUNDLE_DIR="${ASSETS_EXTRACT_DIR}/${ASSETS_BUNDLE_NAME}"
+        [ -d "${ASSETS_BUNDLE_DIR}" ] || die "Missing ${ASSETS_BUNDLE_NAME}/ inside ${ASSETS_TARBALL_NAME}"
+        [ -f "${ASSETS_BUNDLE_DIR}/SHA256SUMS" ] || die "Guest assets bundle ${ASSETS_BUNDLE_NAME} is missing SHA256SUMS"
+
+        log "Verifying guest assets SHA256SUMS..."
+        (
+            cd "${ASSETS_BUNDLE_DIR}"
+            verify_sha256_file "SHA256SUMS"
+        ) || die "Guest assets SHA256SUMS verification failed"
+
+        install -d -m 0755 "${ASSETS_DIR}"
+        for asset_file in vmlinux vmlinux.config rootfs.ext4 rootfs.erofs manifest.json; do
+            if [ -f "${ASSETS_BUNDLE_DIR}/${asset_file}" ]; then
+                install -m 0644 "${ASSETS_BUNDLE_DIR}/${asset_file}" "${ASSETS_DIR}/${asset_file}"
+            fi
+        done
+        [ -f "${ASSETS_DIR}/vmlinux" ] || die "Installed assets missing vmlinux in ${ASSETS_DIR}"
+        [ -f "${ASSETS_DIR}/manifest.json" ] || die "Installed assets missing manifest.json in ${ASSETS_DIR}"
+        log "Installed verified guest assets to ${ASSETS_DIR}"
+    fi
 fi

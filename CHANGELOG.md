@@ -18,6 +18,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Streaming Tunnel Proxy & Fleet MCP Bridge (`crates/pumice-tunnel`, `pumiced`, `pumice-hub`, `pumice-cli`)**:
   - Extended `pumice-tunnel` (`ResponseStart`, `ResponseChunk`, `ResponseEnd`, `Cancel` binary frames), `pumiced::hub_tunnel`, and `pumice-hub`'s lease reverse proxy (`StreamProxyBody`) to stream `application/x-ndjson` and `text/event-stream` responses incrementally across both tunneled and direct hosts with downstream-drop upstream cancellation.
   - Added `pumice mcp --hub` and `pumice mcp config --hub` (`--hub-profile`, `--lease-id`, `--label`, `--branch`, `--cache-key`, `--keep-lease`) to bridge stdio JSON-RPC to `POST /v1/fleet/leases/{id}/proxy/mcp` with automatic ephemeral lease lifecycle management.
+- **Multi-Arch Release, Prebuilt Guest Assets & SDK Publishing Automation (`tools/pumice-release`, `site`, `.github/workflows`)**:
+  - Added `tools/pumice-release/package-assets.sh` for deterministic, SHA-256 + 2 MiB-alignment verified guest asset archives (`pumice-assets-<ver>-linux-<arch>.tar.gz`) and `--with-assets` / `--assets-dir` support to `site/install.sh`.
+  - Expanded `.github/workflows/release.yml` to build Linux `aarch64` bundles alongside `x86_64`, build/verify `x86_64` & `aarch64` guest kernel/rootfs asset archives (`ext4` + `erofs` with static `pumice-agent`), build/test Python & TypeScript SDK packages, and support opt-in OIDC Trusted Publishing to PyPI (`PUBLISH_PYPI`) and npm (`PUBLISH_NPM`).
 
 ## [0.7.0] - 2026-12-03
 
