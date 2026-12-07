@@ -24,7 +24,15 @@ Reproducible release packaging, checksum verification, and zero-root user-local 
 ```bash
 # Full build + packaging + end-to-end verification (with optional guest assets)
 ./tools/pumice-release/package-release.sh \
-  --version 0.4.0 \
+  --version 0.7.0 \
+  --arch x86_64 \
+  --assets-dir ~/.local/share/pumice/assets/default \
+  --output-dir /tmp/pumice-release \
+  --verify
+
+# Package standalone prebuilt Linux guest assets (`pumice-assets-<ver>-linux-<arch>.tar.gz`)
+./tools/pumice-release/package-assets.sh \
+  --version 0.7.0 \
   --arch x86_64 \
   --assets-dir ~/.local/share/pumice/assets/default \
   --output-dir /tmp/pumice-release \
@@ -43,7 +51,7 @@ Supported flags:
 
 ## Installing from a Release Bundle (Zero-Root)
 
-> **Two-stage installer design:** [`site/install.sh`](../../site/install.sh) (`https://pumice.sh/install.sh`) is the POSIX-`sh` remote bootstrapper that downloads and verifies release tarballs, then delegates Linux full-bundle installs to the packaged `install.sh` from this directory (while macOS CLI-only tarballs install `bin/pumice` directly).
+> **Two-stage installer design:** [`site/install.sh`](../../site/install.sh) (`https://pumice.sh/install.sh`) is the POSIX-`sh` remote bootstrapper that downloads and verifies release tarballs, delegates Linux full-bundle installs to the packaged `install.sh` from this directory (while macOS CLI-only tarballs install `bin/pumice` directly), and optionally downloads and verifies `pumice-assets-<ver>-linux-<arch>.tar.gz` when invoked with `--with-assets` (`--assets-dir <dir>`).
 
 ```bash
 tar -xzf pumice-0.3.0-linux-x86_64.tar.gz
@@ -93,5 +101,6 @@ Pumice follows [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html) 
 ./tools/pumice-release/check-semver.sh --tag vX.Y.Z
 ```
 
-- **Automated GitHub Release gating**: `.github/workflows/release.yml` runs `check-semver.sh` first, blocks release builds if the tag does not match `vMAJOR.MINOR.PATCH[-prerelease]` / manifests / `CHANGELOG.md`, and automatically passes `--prerelease` to `gh release create` whenever a pre-release suffix is present so release candidates never overwrite `latest`.
+- **Automated GitHub Release gating**: `.github/workflows/release.yml` runs `check-semver.sh` first, blocks release builds if the tag does not match `vMAJOR.MINOR.PATCH[-prerelease]` / manifests / `CHANGELOG.md`, builds both Linux `x86_64` and `aarch64` release bundles + prebuilt guest assets + macOS (`aarch64`/`x86_64`) CLIs + Python & TypeScript SDK artifacts, and automatically passes `--prerelease` to `gh release create` whenever a pre-release suffix is present so release candidates never overwrite `latest`.
+- **SDK registry publishing (opt-in Trusted Publishing)**: Tag releases optionally run `publish-pypi` (when repo variable `PUBLISH_PYPI == 'true'` with GitHub environment `pypi` configured for PyPI OIDC Trusted Publishing) and `publish-npm` (when `PUBLISH_NPM == 'true'` with environment `npm` for `@pumice-sh/sdk` OIDC provenance or `NPM_TOKEN`, tagging pre-releases under `--tag next`).
 - **Local tag hygiene**: Before cutting `v0.7.0+` locally, prune stale inherited upstream Firecracker `v*` tags that are not on `origin` (`git tag -l 'v*' | xargs -r git tag -d && git fetch origin --tags`) so local tags match `origin` cleanly.

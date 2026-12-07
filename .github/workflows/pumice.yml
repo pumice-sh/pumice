@@ -63,6 +63,7 @@ jobs:
             site:
               - 'site/**'
               - 'tools/pumice-release/**'
+              - '.github/workflows/release.yml'
               - '.github/workflows/pumice.yml'
             python:
               - 'sdk/python/**'
@@ -669,9 +670,39 @@ jobs:
           bash -n site/install.sh
           sh -n site/install.sh
           shellcheck -s sh site/install.sh
-          bash -n tools/pumice-release/install.sh tools/pumice-release/package-release.sh
-          shellcheck -s bash tools/pumice-release/install.sh tools/pumice-release/package-release.sh
+          bash -n tools/pumice-release/install.sh tools/pumice-release/package-release.sh tools/pumice-release/package-assets.sh tools/pumice-release/check-semver.sh
+          shellcheck -s bash tools/pumice-release/install.sh tools/pumice-release/package-release.sh tools/pumice-release/package-assets.sh tools/pumice-release/check-semver.sh
           node --check site/app.js
+
+      - name: Smoke-test guest asset packager and installer --with-assets --dry-run
+        run: |
+          set -euo pipefail
+          TMP_FIXTURE="$(mktemp -d)"
+          trap 'rm -rf "${TMP_FIXTURE}"' EXIT
+          mkdir -p "${TMP_FIXTURE}/assets" "${TMP_FIXTURE}/out"
+          printf 'fake-vmlinux' > "${TMP_FIXTURE}/assets/vmlinux"
+          printf 'CONFIG_EROFS_FS=y\n' > "${TMP_FIXTURE}/assets/vmlinux.config"
+          truncate -s $((2 * 1024 * 1024)) "${TMP_FIXTURE}/assets/rootfs.ext4"
+          python3 - "${TMP_FIXTURE}/assets" <<'PY'
+          import hashlib, json, pathlib, sys
+          d = pathlib.Path(sys.argv[1])
+          sha = {
+              f: hashlib.sha256((d / f).read_bytes()).hexdigest()
+              for f in ("vmlinux", "vmlinux.config", "rootfs.ext4")
+          }
+          (d / "manifest.json").write_text(json.dumps({
+              "schema_version": 1,
+              "arch": "x86_64",
+              "sha256": sha,
+          }))
+          PY
+          bash tools/pumice-release/package-assets.sh \
+            --version 0.7.0 \
+            --arch x86_64 \
+            --assets-dir "${TMP_FIXTURE}/assets" \
+            --output-dir "${TMP_FIXTURE}/out" \
+            --verify
+          sh site/install.sh --version 0.7.0 --with-assets --dry-run >/dev/null
 
   alls-green:
     name: CI Status

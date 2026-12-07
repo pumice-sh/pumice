@@ -7,6 +7,10 @@ This guide covers running `pumiced` and `pumice-vmm` directly on a Linux host wi
 Install verified kernel and rootfs assets (`vmlinux`, `rootfs.ext4` or `rootfs.erofs`, `manifest.json`) and start `pumiced`:
 
 ```bash
+# Bootstrap binaries and prebuilt verified Linux guest assets together (x86_64 or aarch64):
+curl -fsSL https://pumice.sh/install.sh | sh -s -- --with-assets
+
+# Or install/verify guest assets via `pumice setup`:
 pumice setup --from-dir /path/to/assets --start-daemon
 # Or from a verified release tarball / HTTPS URL:
 pumice setup --from-tarball /path/to/pumice-assets.tar.gz --sha256 <hex> --start-daemon
