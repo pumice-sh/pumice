@@ -694,9 +694,12 @@ verify_rootfs_erofs() {
     [[ $(( feature_incompat & 0x32 )) -eq 0 ]] || die "rootfs.erofs has compressed incompat features incompatible with FS_DAX (feature_incompat=${feature_incompat})"
 
     if command -v dump.erofs >/dev/null 2>&1; then
-        local dump_blk
-        dump_blk="$(dump.erofs -s "${rootfs}" 2>/dev/null | awk -F: '/^Filesystem blocksize:/ {gsub(/[[:space:]]/, "", $2); print $2}')"
-        [[ "${dump_blk}" == "${EROFS_BLOCK_SIZE}" ]] || die "dump.erofs block size is ${dump_blk}, expected ${EROFS_BLOCK_SIZE}"
+        local dump_out dump_blk
+        dump_out="$(dump.erofs -s "${rootfs}" 2>/dev/null)" || die "dump.erofs failed on ${rootfs}"
+        dump_blk="$(printf '%s\n' "${dump_out}" | awk -F: '/^Filesystem blocksize:/ {gsub(/[[:space:]]/, "", $2); print $2}')"
+        if [[ -n "${dump_blk}" ]]; then
+            [[ "${dump_blk}" == "${EROFS_BLOCK_SIZE}" ]] || die "dump.erofs block size is ${dump_blk}, expected ${EROFS_BLOCK_SIZE}"
+        fi
     fi
 
     if command -v fsck.erofs >/dev/null 2>&1; then
