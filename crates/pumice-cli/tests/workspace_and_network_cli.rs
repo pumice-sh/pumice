@@ -3,10 +3,6 @@
     reason = "integration test crate defines top-level #[test] functions"
 )]
 
-//! End-to-end CLI integration tests for Path B-3:
-//! - `pumice sandbox create` / `fork` network, secret-placeholder, and workspace flags
-//! - `pumice workspace` subcommands against a real in-process `pumiced` UDS gRPC server.
-
 mod common;
 
 use std::fs;
@@ -66,7 +62,6 @@ fn run_git(dir: &Path, args: &[&str]) -> String {
 async fn cli_sandbox_create_and_fork_network_secret_and_workspace_flags() {
     let server = MockServer::start().await;
 
-    // 1. Reject inline secret literals on CLI before contacting daemon.
     let bad_secret = run_pumice(
         &server.socket_path,
         &[
@@ -84,7 +79,6 @@ async fn cli_sandbox_create_and_fork_network_secret_and_workspace_flags() {
         "unexpected stderr: {stderr}"
     );
 
-    // 2. Create sandbox with `--allow-host`, `--secret`, and `--workspace-branch` (`--json`).
     let out = run_pumice(
         &server.socket_path,
         &[
@@ -129,7 +123,6 @@ async fn cli_sandbox_create_and_fork_network_secret_and_workspace_flags() {
     assert_eq!(created["sandbox"]["workspace"]["branch"], "main");
     assert_eq!(created["sandbox"]["workspace"]["mount_path"], "/workspace");
 
-    // 3. Human-readable `sandbox get` shows proxy URL, allowlist, secrets, and workspace.
     let get_out = run_pumice(&server.socket_path, &["sandbox", "get", &sb_id]).await;
     assert!(get_out.status.success());
     let get_text = String::from_utf8_lossy(&get_out.stdout);
@@ -141,7 +134,6 @@ async fn cli_sandbox_create_and_fork_network_secret_and_workspace_flags() {
     assert!(get_text.contains("OPENAI_API_KEY"), "get_text: {get_text}");
     assert!(get_text.contains("Workspace:"), "get_text: {get_text}");
 
-    // 4. Capture checkpoint and fork with default-deny `--network --deny-connect`.
     let cp_out = run_pumice(
         &server.socket_path,
         &["--json", "checkpoint", "create", &sb_id, "--name", "base"],
@@ -201,7 +193,6 @@ async fn cli_workspace_subcommands_end_to_end_against_real_pumiced() {
     ]);
     let spawned = DaemonServer::spawn_with_shutdown(DaemonConfig::from_cli(cli)).unwrap();
 
-    // Prepare a real host Git repo.
     let repo_dir = tmp.path().join("repo");
     fs::create_dir_all(&repo_dir).unwrap();
     run_git(&repo_dir, &["init", "-b", "main"]);
@@ -215,7 +206,6 @@ async fn cli_workspace_subcommands_end_to_end_against_real_pumiced() {
     run_git(&repo_dir, &["add", "."]);
     run_git(&repo_dir, &["commit", "-m", "init"]);
 
-    // 1. `pumice --json workspace snapshot <repo> --branch main --git`
     let snap_out = run_pumice(
         &sock,
         &[
@@ -242,7 +232,6 @@ async fn cli_workspace_subcommands_end_to_end_against_real_pumiced() {
     assert_eq!(snap["git_branch"], "main");
     assert_eq!(snap["git_is_clean"], true);
 
-    // 2. `pumice --json workspace fork main agent-branch`
     let fork_out = run_pumice(
         &sock,
         &["--json", "workspace", "fork", "main", "agent-branch"],
@@ -256,13 +245,11 @@ async fn cli_workspace_subcommands_end_to_end_against_real_pumiced() {
     let forked: Value = serde_json::from_slice(&fork_out.stdout).unwrap();
     assert_eq!(forked["name"], "agent-branch");
 
-    // 3. `pumice workspace branches` (human) & `pumice --json workspace ls`
     let ls_out = run_pumice(&sock, &["--json", "workspace", "ls"]).await;
     assert!(ls_out.status.success());
     let branches: Value = serde_json::from_slice(&ls_out.stdout).unwrap();
     assert_eq!(branches.as_array().unwrap().len(), 2);
 
-    // 4. Snapshot a second candidate directory onto `agent-branch` to create a diff.
     let edited_dir = tmp.path().join("edited");
     fs::create_dir_all(&edited_dir).unwrap();
     fs::write(
@@ -288,7 +275,6 @@ async fn cli_workspace_subcommands_end_to_end_against_real_pumiced() {
     .await;
     assert!(snap2.status.success());
 
-    // 5. `pumice --json workspace diff main agent-branch --patch`
     let diff_out = run_pumice(
         &sock,
         &[
@@ -309,8 +295,6 @@ async fn cli_workspace_subcommands_end_to_end_against_real_pumiced() {
     assert!(patch.contains("v2"), "patch: {patch}");
     assert!(patch.contains("lib.rs"), "patch: {patch}");
 
-    // 6. `pumice --json workspace merge-back --base main --target agent-branch --host-dir <repo>
-    //    --dry-run`
     let dry_out = run_pumice(
         &sock,
         &[
@@ -332,7 +316,6 @@ async fn cli_workspace_subcommands_end_to_end_against_real_pumiced() {
     assert_eq!(dry["dry_run"], true);
     assert_eq!(dry["applied"], false);
 
-    // 7. Merge back into a brand-new isolated Git branch via CLI!
     let mb_out = run_pumice(
         &sock,
         &[
@@ -368,7 +351,6 @@ async fn cli_workspace_subcommands_end_to_end_against_real_pumiced() {
         "pub fn helper() -> u32 { 7 }\n"
     );
 
-    // Verify human-readable `workspace branches` and `workspace diff` succeed cleanly too.
     let human_ls = run_pumice(&sock, &["workspace", "branches"]).await;
     assert!(human_ls.status.success());
     let human_ls_text = String::from_utf8_lossy(&human_ls.stdout);
@@ -386,7 +368,6 @@ async fn cli_workspace_subcommands_end_to_end_against_real_pumiced() {
         "diff: {human_diff_text}"
     );
 
-    // Verify `--git-mode new-branch` without `--git-branch` fails cleanly at CLI validation.
     let bad_mb = run_pumice(
         &sock,
         &[
@@ -405,15 +386,12 @@ async fn cli_workspace_subcommands_end_to_end_against_real_pumiced() {
     .await;
     assert!(!bad_mb.status.success());
 
-    // 8. Delete CAS branch `agent-branch` via CLI.
     let rm_out = run_pumice(&sock, &["--json", "workspace", "rm", "agent-branch"]).await;
     assert!(rm_out.status.success());
     let rm_json: Value = serde_json::from_slice(&rm_out.stdout).unwrap();
     assert_eq!(rm_json["branch"], "agent-branch");
     assert_eq!(rm_json["deleted"], true);
 
-    // 9. Relative path `.` passed from a different CLI cwd resolves against CLI cwd, not daemon
-    //    cwd.
     let rel_snap = Command::new(pumice_bin())
         .current_dir(&repo_dir)
         .arg("--socket")
@@ -438,8 +416,6 @@ async fn cli_workspace_subcommands_end_to_end_against_real_pumiced() {
     assert_eq!(rel_json["branch"], "rel-main");
     assert_eq!(rel_json["file_count"], 1);
 
-    // 10. Orphaned `--workspace-mount` without `--workspace-branch` or `--workspace-dir` fails
-    //     fast.
     let orphan_ws = run_pumice(&sock, &["sandbox", "create", "--workspace-mount", "/repo"]).await;
     assert!(!orphan_ws.status.success());
     let orphan_stderr = String::from_utf8_lossy(&orphan_ws.stderr);
@@ -502,7 +478,6 @@ async fn cli_workspace_push_and_pull_against_real_pumiced_and_mock_guest() {
     let spawned = DaemonServer::spawn_with_shutdown(DaemonConfig::from_cli(cli)).unwrap();
     let mgr = Arc::clone(&spawned.manager);
 
-    // Snapshot v1 and v2 on host.
     let v1_dir = tmp.path().join("v1");
     fs::create_dir_all(&v1_dir).unwrap();
     fs::write(v1_dir.join("keep.txt"), "keep\n").unwrap();
@@ -544,7 +519,6 @@ async fn cli_workspace_push_and_pull_against_real_pumiced_and_mock_guest() {
         .success()
     );
 
-    // Attach a mock guest VirtioConsole to real `pumiced`.
     let ctrl_sock = tmp.path().join("cli-guest.sock");
     let listener = UnixListener::bind(&ctrl_sock).unwrap();
     let guest_root = tmp.path().join("guest-workspace");
@@ -688,7 +662,6 @@ async fn cli_workspace_push_and_pull_against_real_pumiced_and_mock_guest() {
     mgr.register_managed_sandbox("sb-cli-ws".into(), String::new(), None, Some(console))
         .unwrap();
 
-    // 1. `pumice --json workspace push sb-cli-ws --branch v1` (initial full sync).
     let push1_out = run_pumice(
         &sock,
         &["--json", "workspace", "push", "sb-cli-ws", "--branch", "v1"],
@@ -707,7 +680,6 @@ async fn cli_workspace_push_and_pull_against_real_pumiced_and_mock_guest() {
         "delete-me\n"
     );
 
-    // 2. `pumice workspace push sb-cli-ws --branch v2` (human output, incremental delta + delete).
     let push2_out = run_pumice(&sock, &["workspace", "push", "sb-cli-ws", "--branch", "v2"]).await;
     assert!(
         push2_out.status.success(),
@@ -722,7 +694,6 @@ async fn cli_workspace_push_and_pull_against_real_pumiced_and_mock_guest() {
         "added-v2\n"
     );
 
-    // 3. Simulate guest edits and `pumice --json workspace pull sb-cli-ws --branch agent-out`.
     fs::write(guest_root.join("new.txt"), "edited-in-guest\n").unwrap();
     fs::write(guest_root.join("agent.rs"), "pub const OK: bool = true;\n").unwrap();
 
@@ -749,7 +720,6 @@ async fn cli_workspace_push_and_pull_against_real_pumiced_and_mock_guest() {
     assert_eq!(pull["branch"], "agent-out");
     assert_eq!(pull["file_count"], 3);
 
-    // 4. Verify `pumice --json workspace diff v2 agent-out --patch` captures guest edits.
     let diff_out = run_pumice(
         &sock,
         &["--json", "workspace", "diff", "v2", "agent-out", "--patch"],
@@ -777,7 +747,6 @@ async fn cli_sandbox_update_network_and_reload_secrets_against_mock() {
 
     let server = MockServer::start().await;
 
-    // 1. Create a sandbox without networking.
     let create_out = run_pumice(
         &server.socket_path,
         &["--json", "sandbox", "create", "--name", "hot-reload-cli"],
@@ -792,7 +761,6 @@ async fn cli_sandbox_update_network_and_reload_secrets_against_mock() {
     let sb_id = created["sandbox"]["id"].as_str().unwrap().to_string();
     assert!(created["sandbox"].get("network").is_none());
 
-    // 2. Conflicting `--disable` combinations and empty `update-network` must fail before RPC.
     let rpcs_before_bad = server.state.total_rpcs.load(Ordering::Relaxed);
     for bad_args in [
         vec!["sandbox", "update-network", &sb_id],
@@ -901,11 +869,9 @@ async fn cli_sandbox_update_network_and_reload_secrets_against_mock() {
         "client-side validation failures must not issue RPCs"
     );
 
-    // 3. `reload-secrets` before networking is enabled must fail via RPC precondition.
     let pre_reload = run_pumice(&server.socket_path, &["sandbox", "reload-secrets", &sb_id]).await;
     assert!(!pre_reload.status.success());
 
-    // 4. Enable networking + secret + TLS/MITM via `sandbox update-network --json`.
     let enable_out = run_pumice(
         &server.socket_path,
         &[
@@ -956,7 +922,6 @@ async fn cli_sandbox_update_network_and_reload_secrets_against_mock() {
     );
     assert_eq!(enabled["sandbox"]["network"]["enabled"], true);
 
-    // 5. In-place `reload-secrets` (no `--secret` flags, JSON output).
     let inplace_out = run_pumice(
         &server.socket_path,
         &["--json", "sandbox", "reload-secrets", &sb_id],
@@ -977,7 +942,6 @@ async fn cli_sandbox_update_network_and_reload_secrets_against_mock() {
         serde_json::json!(["OPENAI_API_KEY"])
     );
 
-    // 6. Replacement `reload-secrets` with `--secret` (JSON output).
     let replace_out = run_pumice(
         &server.socket_path,
         &[
@@ -1011,7 +975,6 @@ async fn cli_sandbox_update_network_and_reload_secrets_against_mock() {
             .starts_with("pumice_secret_")
     );
 
-    // 7. Human-readable `reload-secrets` and `update-network`.
     let reload_human =
         run_pumice(&server.socket_path, &["sandbox", "reload-secrets", &sb_id]).await;
     assert!(reload_human.status.success());
@@ -1045,7 +1008,6 @@ async fn cli_sandbox_update_network_and_reload_secrets_against_mock() {
         "update_text: {update_text}"
     );
 
-    // 8. Disable networking via `--disable` (`--json` + human summary).
     let disable_out = run_pumice(
         &server.socket_path,
         &["--json", "sandbox", "update-network", &sb_id, "--disable"],

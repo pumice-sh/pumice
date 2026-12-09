@@ -3,18 +3,6 @@
     reason = "integration test crate defines top-level #[test] functions"
 )]
 
-//! End-to-end tests for `pumiced`'s loopback HTTP/OpenAPI 3.1.0 gateway.
-//!
-//! Covers:
-//! - Loopback-only address enforcement (`validate_http_addr` and `HttpGatewayServer::bind`)
-//! - Empty bearer token rejection
-//! - Bearer authentication (`401 unauthenticated` vs `200`, `/v1/healthz` exempt)
-//! - OpenAPI 3.1.0 specification validity and route coverage at `/openapi.json`
-//! - 4 MiB body limit, malformed JSON, query parsing, and `tonic::Code` -> JSON error envelope mapping
-//! - Persistent disk CRUD/snapshot/clone/rollback and CAS workspace HTTP roundtrips
-//! - Auto-detecting live `/dev/kvm` HTTP E2E flow (`create -> run -> checkpoint -> fork ->
-//!   rollback -> update-network -> reload-secrets -> pty-sessions -> workspace -> disk -> delete`)
-
 use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
@@ -287,7 +275,6 @@ async fn bearer_auth_exempts_healthz_and_protects_openapi_and_v1_routes() {
     let (addr, _mgr, shutdown_tx, join) =
         spawn_gateway(make_test_config(&tmp), Some(token.to_string())).await;
 
-    // /v1/healthz is always exempt (both without auth and with wrong auth).
     let health_no_auth = send_json(addr, "GET", "/v1/healthz", None, None).await;
     assert_eq!(health_no_auth.status, 200);
     assert_eq!(health_no_auth.json(), json!({"status": "ok"}));
@@ -296,7 +283,6 @@ async fn bearer_auth_exempts_healthz_and_protects_openapi_and_v1_routes() {
     assert_eq!(health_bad_auth.status, 200);
     assert_eq!(health_bad_auth.json(), json!({"status": "ok"}));
 
-    // /openapi.json and /v1/* require valid bearer token.
     for path in [
         "/openapi.json",
         "/v1/capabilities",
@@ -322,7 +308,6 @@ async fn bearer_auth_exempts_healthz_and_protects_openapi_and_v1_routes() {
         assert_eq!(missing.json()["error"]["code"], "unauthenticated");
     }
 
-    // Valid token succeeds on /v1/capabilities and /openapi.json.
     let caps = send_json(addr, "GET", "/v1/capabilities", Some(token), None).await;
     assert_eq!(caps.status, 200);
     let caps_json = caps.json();
@@ -409,7 +394,6 @@ async fn error_envelopes_body_limit_network_reload_disk_and_workspace_http_round
     let tmp = tempfile::tempdir().unwrap();
     let (addr, mgr, shutdown_tx, join) = spawn_gateway(make_test_config(&tmp), None).await;
 
-    // 1. Body limit > 4 MiB rejected with 413 + invalid_argument envelope.
     let oversized = vec![b' '; MAX_HTTP_BODY_BYTES + 64];
     let too_big = send_http(addr, "POST", "/v1/sandboxes", None, Some(&oversized)).await;
     assert_eq!(too_big.status, 413);
@@ -437,7 +421,6 @@ async fn error_envelopes_body_limit_network_reload_disk_and_workspace_http_round
     assert_eq!(stream_missing_sb.status, 404);
     assert_eq!(stream_missing_sb.json()["error"]["code"], "not_found");
 
-    // 2. Malformed JSON and invalid query params -> 400 invalid_argument.
     let bad_json = send_http(
         addr,
         "POST",
@@ -493,7 +476,6 @@ async fn error_envelopes_body_limit_network_reload_disk_and_workspace_http_round
     assert_eq!(missing_pty.status, 404);
     assert_eq!(missing_pty.json()["error"]["code"], "not_found");
 
-    // 3. Not found + method not allowed envelopes.
     let missing_sb = send_json(addr, "GET", "/v1/sandboxes/sb-missing", None, None).await;
     assert_eq!(missing_sb.status, 404);
     assert_eq!(missing_sb.json()["error"]["code"], "not_found");
@@ -506,7 +488,6 @@ async fn error_envelopes_body_limit_network_reload_disk_and_workspace_http_round
     assert_eq!(bad_method.status, 405);
     assert_eq!(bad_method.json()["error"]["code"], "invalid_argument");
 
-    // 4. Registered sandbox: FailedPrecondition on cold rollback + network update/disable + reload_secrets.
     mgr.register_managed_sandbox("sb-http-reg".to_string(), String::new(), None, None)
         .unwrap();
 
@@ -521,7 +502,6 @@ async fn error_envelopes_body_limit_network_reload_disk_and_workspace_http_round
     assert_eq!(cold_rb.status, 412);
     assert_eq!(cold_rb.json()["error"]["code"], "failed_precondition");
 
-    // Missing `network` key -> 400 invalid_argument.
     let missing_net = send_json(
         addr,
         "PUT",
@@ -533,7 +513,6 @@ async fn error_envelopes_body_limit_network_reload_disk_and_workspace_http_round
     assert_eq!(missing_net.status, 400);
     assert_eq!(missing_net.json()["error"]["code"], "invalid_argument");
 
-    // Enable network with secret placeholder, reload secrets, then disable via `{"network": null}`.
     let secret_file = tmp.path().join("api-key.txt");
     fs::write(&secret_file, "real-secret-v1\n").unwrap();
 
@@ -592,7 +571,6 @@ async fn error_envelopes_body_limit_network_reload_disk_and_workspace_http_round
     assert_eq!(del_sb.status, 200);
     assert_eq!(del_sb.json(), json!({"removed": true}));
 
-    // 5. Disk CRUD + snapshot + clone + rollback + duplicate error + delete.
     let create_disk = send_json(
         addr,
         "POST",
@@ -669,7 +647,6 @@ async fn error_envelopes_body_limit_network_reload_disk_and_workspace_http_round
         assert_eq!(del.json(), json!({"deleted": true}));
     }
 
-    // 6. Workspace CAS snapshot -> list -> fork (with '/') -> diff -> merge-back dry_run -> delete.
     let host_ws = tmp.path().join("host-ws");
     fs::create_dir_all(&host_ws).unwrap();
     fs::write(host_ws.join("README.md"), "hello http gateway\n").unwrap();
@@ -726,8 +703,6 @@ async fn error_envelopes_body_limit_network_reload_disk_and_workspace_http_round
     .await;
     assert_eq!(ws_diff.status, 200);
 
-    // Verify `POST /v1/workspaces/diff` exposes `old_digest` / `new_digest` for Added,
-    // Modified (including same-byte-length edits), and Deleted files while omitting `None`.
     let host_ws_v2 = tmp.path().join("host-ws-v2");
     fs::create_dir_all(&host_ws_v2).unwrap();
     fs::write(host_ws_v2.join("README.md"), "HELLO HTTP GATEWAY\n").unwrap();
@@ -875,7 +850,6 @@ async fn kvm_e2e_http_gateway_full_lifecycle() {
     let (addr, _mgr, shutdown_tx, join) =
         spawn_gateway(DaemonConfig::from_cli(cli), Some(token.to_string())).await;
 
-    // 1. Capabilities + Create sandbox
     let caps = send_json(addr, "GET", "/v1/capabilities", Some(token), None).await;
     assert_eq!(caps.status, 200);
     assert_eq!(caps.json()["kvm_available"], true);
@@ -906,7 +880,6 @@ async fn kvm_e2e_http_gateway_full_lifecycle() {
         .to_string();
     assert_eq!(created.json()["sandbox"]["state"], "READY");
 
-    // 2. Get/list sandbox + Run command + check stdout_b64 / stderr / non-zero exit / timeout
     let listed_sbs = send_json(addr, "GET", "/v1/sandboxes", Some(token), None).await;
     assert_eq!(listed_sbs.status, 200);
     assert!(
@@ -985,7 +958,6 @@ async fn kvm_e2e_http_gateway_full_lifecycle() {
     assert_eq!(rto["timed_out"], true);
     assert_eq!(rto["status"], "TIMED_OUT");
 
-    // 2b. NDJSON streaming execution (/run/stream) + binary single_file & tar_gz file copy (/files)
     let stream_resp = send_json(
         addr,
         "POST",
@@ -1104,7 +1076,6 @@ async fn kvm_e2e_http_gateway_full_lifecycle() {
     assert_eq!(missing_file.status, 404);
     assert_eq!(missing_file.json()["error"]["code"], "not_found");
 
-    // tar_gz directory upload + download roundtrip on live KVM VM
     let mut tar_gz_buf = Vec::new();
     {
         let enc = GzEncoder::new(&mut tar_gz_buf, Compression::default());
@@ -1185,7 +1156,6 @@ async fn kvm_e2e_http_gateway_full_lifecycle() {
         Some(&b"\x00\xff\x01"[..])
     );
 
-    // 2c. Live KVM uncompressed tar roundtrip, auto-detect, 404/400/413, and streaming timeout.
     let mut raw_tar_buf = Vec::new();
     {
         let mut builder = tar::Builder::new(&mut raw_tar_buf);
@@ -1249,7 +1219,6 @@ async fn kvm_e2e_http_gateway_full_lifecycle() {
         Some(&b"plain-tar-live\n"[..])
     );
 
-    // Auto-detect directory download (omitting format) yields TAR_GZ.
     let get_auto = send_json(
         addr,
         "GET",
@@ -1267,7 +1236,6 @@ async fn kvm_e2e_http_gateway_full_lifecycle() {
         Some("TAR_GZ")
     );
 
-    // Pre-header 404/400 and 413 on live KVM sandbox.
     let get_missing_file = send_json(
         addr,
         "GET",
@@ -1324,7 +1292,6 @@ async fn kvm_e2e_http_gateway_full_lifecycle() {
     assert_eq!(timeout_exit["timed_out"], true);
     assert_eq!(timeout_exit["status"], "TIMED_OUT");
 
-    // 3. Create checkpoint C0
     let cp_resp = send_json(
         addr,
         "POST",
@@ -1355,7 +1322,6 @@ async fn kvm_e2e_http_gateway_full_lifecycle() {
     assert_eq!(cps.status, 200);
     assert_eq!(cps.json()["checkpoints"].as_array().unwrap().len(), 1);
 
-    // 4. Fork from C0, mutate tmpfs, rollback, verify mutation discarded
     let forked = send_json(
         addr,
         "POST",
@@ -1416,7 +1382,6 @@ async fn kvm_e2e_http_gateway_full_lifecycle() {
             .contains("clean")
     );
 
-    // 5. Update network + reload-secrets on live forked VM
     let secret_file = tmp.path().join("live-secret.txt");
     fs::write(&secret_file, "live-tok-1\n").unwrap();
     let net_upd = send_json(
@@ -1457,7 +1422,6 @@ async fn kvm_e2e_http_gateway_full_lifecycle() {
     assert_eq!(reload.status, 200);
     assert_eq!(reload.json()["reloaded_secret_names"], json!(["LIVE_TOK"]));
 
-    // 6. PTY sessions listing
     let ptys = send_json(
         addr,
         "GET",
@@ -1469,7 +1433,6 @@ async fn kvm_e2e_http_gateway_full_lifecycle() {
     assert_eq!(ptys.status, 200);
     assert!(ptys.json()["sessions"].is_array());
 
-    // 7. Workspace snapshot -> sync-to -> run inside VM -> sync-from
     let host_ws = tmp.path().join("kvm-ws");
     fs::create_dir_all(&host_ws).unwrap();
     fs::write(host_ws.join("input.txt"), "from-host\n").unwrap();
@@ -1542,7 +1505,6 @@ async fn kvm_e2e_http_gateway_full_lifecycle() {
     );
     assert!(sync_from.json()["file_count"].as_u64().unwrap() >= 2);
 
-    // 8. Disk CRUD
     let create_disk = send_json(
         addr,
         "POST",
@@ -1555,7 +1517,6 @@ async fn kvm_e2e_http_gateway_full_lifecycle() {
     let del_disk = send_json(addr, "DELETE", "/v1/disks/kvm-http-disk", Some(token), None).await;
     assert_eq!(del_disk.status, 200);
 
-    // 9. Cleanup sandboxes and checkpoint
     assert_eq!(
         send_json(
             addr,
@@ -1608,7 +1569,6 @@ async fn pumiced_binary_wires_http_and_metrics_and_rejects_non_loopback() {
     let state = tmp.path().join("state");
     let assets = tmp.path().join("assets");
 
-    // 1. Non-loopback --http-addr exits with failure before serving.
     let bad = std::process::Command::new(bin)
         .args([
             "--socket",
@@ -1632,7 +1592,6 @@ async fn pumiced_binary_wires_http_and_metrics_and_rejects_non_loopback() {
         "expected loopback error in stderr, got: {bad_stderr}"
     );
 
-    // 2. Start pumiced with both --http-addr (+ --http-auth-token) and --metrics-addr.
     let http_addr = free_loopback_port();
     let metrics_addr = free_loopback_port();
     let token = "binary-e2e-secret-token";
@@ -1658,7 +1617,6 @@ async fn pumiced_binary_wires_http_and_metrics_and_rejects_non_loopback() {
         .spawn()
         .unwrap();
 
-    // Poll /v1/healthz until ready (up to 5s).
     let mut ready = false;
     for _ in 0..50 {
         if TcpStream::connect(http_addr).await.is_ok()
@@ -1691,7 +1649,6 @@ async fn pumiced_binary_wires_http_and_metrics_and_rejects_non_loopback() {
         "unexpected /metrics body"
     );
 
-    // Graceful SIGTERM shutdown.
     let pid = i32::try_from(child.id()).unwrap();
     // SAFETY: sending SIGTERM to the child process we spawned above.
     unsafe {

@@ -1,5 +1,3 @@
-//! Declarative `WarmSpec` prewarming & `CacheKey` refresh command (`pumice fleet warm`).
-
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;

@@ -45,7 +45,6 @@ mod tests {
         );
         assert_eq!(snap1.deduplicated_blobs, 1);
 
-        // Re-snapshotting identical tree yields exact same Merkle root digest and zero new blobs.
         let snap2 = store
             .snapshot_directory(&src, &IngestOptions::default())
             .expect("snapshot 2");
@@ -53,7 +52,6 @@ mod tests {
         assert_eq!(snap2.new_blobs, 0);
         assert_eq!(snap2.deduplicated_blobs, 3);
 
-        // Round-trip through checkout_tree.
         let checkout_dir = tmp.path().join("checkout");
         let checkout_stats = store
             .checkout_tree(snap1.tree, &checkout_dir, &CheckoutOptions::default())
@@ -72,7 +70,6 @@ mod tests {
             Path::new("README.md")
         );
 
-        // CleanEmptyDir refuses non-empty destination; OverlayExisting allows it.
         let err = store
             .checkout_tree(snap1.tree, &checkout_dir, &CheckoutOptions::default())
             .unwrap_err();
@@ -86,7 +83,6 @@ mod tests {
             .checkout_tree(snap1.tree, &checkout_dir, &overlay_opts)
             .expect("overlay checkout");
 
-        // Round-trip through deterministic tar and tar.gz export + ingest.
         for compression in [Compression::None, Compression::Gzip] {
             let tar_bytes = store
                 .export_tree_tar(snap1.tree, compression)
@@ -118,7 +114,6 @@ mod tests {
             )
             .expect("commit c0");
 
-        // Zero-copy fork into both `feat` and `feat/run-1` (no POSIX path collision).
         let feat = BranchName::parse("feat").expect("branch");
         let feat_sub = BranchName::parse("feat/run-1").expect("branch");
         let h1 = store.fork_branch(&main_branch, &feat).expect("fork feat");
@@ -128,11 +123,9 @@ mod tests {
         assert_eq!(h1, c0.commit);
         assert_eq!(h2, c0.commit);
 
-        // Duplicate branch creation fails.
         let dup = store.fork_branch(&main_branch, &feat).unwrap_err();
         assert!(matches!(dup, CasError::BranchExists(_)), "err={dup}");
 
-        // Advance `feat` and `feat/run-1` independently.
         write_file(&ws, "feat_only.txt", b"orphanable data\n", 0o644);
         let c_feat = store
             .commit_directory(
@@ -154,7 +147,6 @@ mod tests {
             )
             .expect("commit sub");
 
-        // Verify LCA and log.
         let lca = store
             .common_ancestor(c_feat.commit, c_sub.commit)
             .expect("lca");
@@ -168,8 +160,6 @@ mod tests {
         let names: Vec<&str> = branches.iter().map(|b| b.name.as_str()).collect();
         assert_eq!(names, vec!["feat", "feat/run-1", "main"]);
 
-        // Delete `feat` and run GC: `feat_only.txt` blob + commit + tree should be pruned,
-        // while `shared.txt` and `sub_only.txt` remain intact.
         let orphan_blob = Digest::from_bytes(b"orphanable data\n");
         let shared_blob = Digest::from_bytes(b"shared base content\n");
         let kept_blob = Digest::from_bytes(b"kept branch data\n");

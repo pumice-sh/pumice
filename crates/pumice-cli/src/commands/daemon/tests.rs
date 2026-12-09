@@ -1,5 +1,3 @@
-//! Unit tests for `pumice daemon` systemd rendering, escaping, and validation.
-
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;

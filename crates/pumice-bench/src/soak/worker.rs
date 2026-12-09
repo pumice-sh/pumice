@@ -42,7 +42,6 @@ pub(super) async fn run_single_soak_iteration(
     let iter_t0 = Instant::now();
     let tag = if is_warmup { "warm" } else { "soak" };
 
-    // 1. Fork from C0
     let t_fork = Instant::now();
     let sb = client
         .fork_sandbox(ForkSandboxRequest {
@@ -61,9 +60,7 @@ pub(super) async fn run_single_soak_iteration(
         .context("empty ForkSandboxResponse")?;
     let fork_ms = t_fork.elapsed().as_secs_f64() * 1_000.0;
 
-    // Run remaining steps and always attempt cleanup on error so sandboxes never leak on failure.
     let step_res = async {
-        // 2. Exec (mutate guest filesystem + memory)
         let t_exec = Instant::now();
         let exec_cmd = format!(
             "dd if=/dev/zero of=/tmp/soak-dirty.bin bs=1M count=1 2>/dev/null && \
@@ -82,7 +79,6 @@ pub(super) async fn run_single_soak_iteration(
         }
         let exec_ms = t_exec.elapsed().as_secs_f64() * 1_000.0;
 
-        // 3. In-place rollback + verify guest state restored
         let t_rb = Instant::now();
         let rb = client
             .rollback_sandbox(RollbackSandboxRequest {
@@ -113,14 +109,12 @@ pub(super) async fn run_single_soak_iteration(
             );
         }
 
-        // 4. PTY attach / detach / reattach / clean exit
         let t_pty = Instant::now();
         run_pty_attach_detach_cycle(client, &sb.id, worker_idx, iter_idx)
             .await
             .with_context(|| format!("worker {worker_idx} iter {iter_idx} PTY cycle failed"))?;
         let pty_attach_detach_ms = t_pty.elapsed().as_secs_f64() * 1_000.0;
 
-        // 5. Workspace sync (host -> guest -> mutate -> guest -> host CAS)
         let t_ws = Instant::now();
         let push_resp = client
             .sync_workspace_to_sandbox(SyncWorkspaceToSandboxRequest {
@@ -176,7 +170,6 @@ pub(super) async fn run_single_soak_iteration(
     }
     .await;
 
-    // 6. Destroy sandbox (even if a step failed, clean up before propagating the error).
     let t_destroy = Instant::now();
     let rm_res = client
         .remove_sandbox(RemoveSandboxRequest {
@@ -210,7 +203,6 @@ async fn run_pty_attach_detach_cycle(
 ) -> Result<()> {
     let session_id = format!("soak-w{worker_idx}-i{iter_idx}");
 
-    // Attach #1: spawn persistent named `/bin/sh` PTY session.
     let (tx1, rx1) = mpsc::channel::<RunInteractiveRequest>(16);
     tx1.send(RunInteractiveRequest {
         input: Some(run_interactive_request::Input::Start(RunCommandRequest {
@@ -264,7 +256,6 @@ async fn run_pty_attach_detach_cycle(
         }
     }
 
-    // Detach: drop gRPC stream & sender, then wait until daemon marks session Detached.
     drop(events1);
     drop(tx1);
 
@@ -291,7 +282,6 @@ async fn run_pty_attach_detach_cycle(
         bail!("PTY session {session_id} did not transition to Detached");
     }
 
-    // Reattach: verify scrollback replay + persisted env var, then exit 0 cleanly.
     let (tx2, rx2) = mpsc::channel::<RunInteractiveRequest>(16);
     tx2.send(RunInteractiveRequest {
         input: Some(run_interactive_request::Input::Start(RunCommandRequest {

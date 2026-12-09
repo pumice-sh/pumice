@@ -92,7 +92,6 @@ pub(crate) async fn run_soak_suite(
     let bench_pid = std::process::id();
     let root_pids = [pumiced_pid, bench_pid];
 
-    // Prepare host workspace directory and snapshot base branch `soak/base`.
     let host_ws = work_root.join("soak-host-ws");
     std::fs::create_dir_all(host_ws.join("nested"))
         .context("failed to create soak host workspace")?;
@@ -120,8 +119,6 @@ pub(crate) async fn run_soak_suite(
         .with_context(|| format!("failed to fork workspace branch for worker {w}"))?;
     }
 
-    // Warmup wave at full concurrency so Tokio threads, gRPC pools, CAS handles, and
-    // SpareVmmPool settle before taking the FD & RSS/PSS baseline.
     let mut warmup_set = JoinSet::new();
     for w in 0..config.concurrency {
         let sock = sock_path.to_path_buf();
@@ -152,7 +149,6 @@ pub(crate) async fn run_soak_suite(
     let baseline_bench_fd_targets = snapshot_fd_targets(bench_pid)?;
     let baseline_bench_fds = baseline_bench_fd_targets.len();
 
-    // Launch background resource sampler during the soak run.
     let stop_monitor = Arc::new(AtomicBool::new(false));
     let monitor_stop = Arc::clone(&stop_monitor);
     let monitor_task = tokio::spawn(async move {
@@ -273,7 +269,6 @@ pub(crate) async fn run_soak_suite(
 
     let elapsed_secs = soak_start.elapsed().as_secs_f64().max(1e-6);
 
-    // Verify all sandboxes were destroyed and settle FDs before final resource assertions.
     let remaining_sandboxes = ctrl
         .list_sandboxes(ListSandboxesRequest::default())
         .await?
@@ -309,8 +304,6 @@ pub(crate) async fn run_soak_suite(
     };
 
     let fd_leak_free = pumiced_fd_delta <= 0 && bench_fd_delta <= 0;
-    // Mid-soak 500ms polls can transiently observe a child in 'Z' during the sub-ms window between
-    // SIGKILL and Tokio's `child.wait()` reaping it; leaked zombies show up after settle.
     let zombie_free = final_pumiced.zombie_processes == 0;
     let sandbox_cleanup_verified =
         leaked_sandboxes == 0 && final_pumiced.child_processes <= baseline_pumiced.child_processes;

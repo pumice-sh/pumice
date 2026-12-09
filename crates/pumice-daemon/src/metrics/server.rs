@@ -1,5 +1,3 @@
-//! Read-only localhost HTTP server exposing Prometheus `/metrics` and `/healthz`.
-
 use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::Arc;

@@ -192,7 +192,6 @@ impl CgroupGovernor {
             };
         }
 
-        // Non-destructive write probe: verify we can create & immediately remove a child dir.
         let probe_dir = candidate_root.join(format!(".pumice-probe-{}", std::process::id()));
         if let Err(err) = std_fs::create_dir(&probe_dir) {
             return CgroupDiagnostics {

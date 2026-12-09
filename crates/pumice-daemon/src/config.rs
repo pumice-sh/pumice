@@ -846,21 +846,17 @@ mod tests {
         let sock = sock_dir.join("pumiced.sock");
 
         let lock1 = InstanceLock::acquire(&sock).unwrap();
-        // Verify runtime dir has 0700 permissions.
         let dir_mode = fs::metadata(&sock_dir).unwrap().permissions().mode() & 0o777;
         assert_eq!(dir_mode, 0o700);
-        // PID file contains our PID.
         let pid_text = fs::read_to_string(lock1.pid_path()).unwrap();
         assert_eq!(pid_text.trim(), std::process::id().to_string());
 
-        // Second acquire on the same socket must fail with lock-held error.
         let err = InstanceLock::acquire(&sock).unwrap_err();
         assert!(
             err.to_string().contains("already running"),
             "unexpected error: {err}"
         );
 
-        // Dropping lock1 removes PID file and releases flock so a fresh acquire succeeds.
         let pid_path = lock1.pid_path().to_path_buf();
         drop(lock1);
         assert!(!pid_path.exists());

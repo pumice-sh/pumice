@@ -1,5 +1,3 @@
-//! Shared test harness helpers for `service` gRPC unit tests.
-
 mod hot_reload;
 mod mitm_rollback;
 

@@ -3,14 +3,6 @@
     reason = "integration test crate defines top-level #[test] functions"
 )]
 
-//! UDS gRPC integration tests for Path B-3 wiring:
-//! - `pumice-proxy` host-side egress policy, secret placeholder injection, guest env, and
-//!   revocation
-//! - `pumice-cas` host-side workspace snapshot, branching, diff/patch, incremental sync, and Git
-//!   merge-back
-//! - Live `/dev/kvm` E2E test verifying real guest env/workspace sync and checkpoint secret
-//!   stripping.
-
 use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
@@ -163,7 +155,6 @@ async fn grpc_network_proxy_validation_guest_env_secret_injection_and_revocation
     let channel = connect_channel(&sock_path).await;
     let mut client = SandboxServiceClient::new(channel);
 
-    // 1. Fast-fail gRPC validation checks on invalid NetworkConfig / SecretPlaceholderConfig.
     let err_disabled = client
         .create_sandbox(CreateSandboxRequest {
             network: Some(NetworkConfig {
@@ -213,7 +204,6 @@ async fn grpc_network_proxy_validation_guest_env_secret_injection_and_revocation
     let mut secret_file = NamedTempFile::new().unwrap();
     writeln!(secret_file, "{real_secret}").unwrap();
 
-    // Reject env collision so real secrets cannot silently overwrite placeholders.
     let mut colliding_env = HashMap::new();
     colliding_env.insert("OPENAI_API_KEY".to_string(), "leaked-value".to_string());
     let err_collision = client
@@ -236,7 +226,6 @@ async fn grpc_network_proxy_validation_guest_env_secret_injection_and_revocation
         .unwrap_err();
     assert_eq!(err_collision.code(), Code::InvalidArgument);
 
-    // 2. Start a mock loopback upstream HTTP server + mock VirtioConsole guest peer.
     let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let upstream_addr = upstream.local_addr().unwrap();
     let upstream_task = tokio::spawn(async move {
@@ -329,7 +318,6 @@ async fn grpc_network_proxy_validation_guest_env_secret_injection_and_revocation
     let reg = mgr.proxies().register("sb-net-1", spec).await.unwrap();
     mgr.attach_proxy_registration("sb-net-1", reg).unwrap();
 
-    // 3. GetSandbox reports proxy_url and opaque placeholder, NEVER real secret.
     let sb = client
         .get_sandbox(GetSandboxRequest {
             sandbox_id: "sb-net-1".into(),
@@ -350,7 +338,6 @@ async fn grpc_network_proxy_validation_guest_env_secret_injection_and_revocation
     assert!(placeholder.starts_with("pumice_secret_"));
     assert_ne!(placeholder, real_secret);
 
-    // 4. RunCommand delivers HTTP_PROXY/HTTPS_PROXY + placeholder to guest, NEVER real secret!
     let mut stream = client
         .run_command(RunCommandRequest {
             sandbox_id: "sb-net-1".into(),
@@ -389,8 +376,6 @@ async fn grpc_network_proxy_validation_guest_env_secret_injection_and_revocation
         );
     }
 
-    // 5. Exercise real proxy traffic: unlisted host denied (403), allowlisted upstream receives
-    //    real secret, echoed secret scrubbed back to placeholder.
     let proxy_addr: SocketAddr = net_info
         .proxy_url
         .strip_prefix("http://")
@@ -433,7 +418,6 @@ async fn grpc_network_proxy_validation_guest_env_secret_injection_and_revocation
     let upstream_req = upstream_task.await.unwrap();
     assert!(upstream_req.contains(real_secret));
 
-    // 5b. RunCommand MUST reject caller env colliding with declared secret placeholder (ADR-0001).
     let mut bad_env = HashMap::new();
     bad_env.insert(
         "OPENAI_API_KEY".to_string(),
@@ -450,7 +434,6 @@ async fn grpc_network_proxy_validation_guest_env_secret_injection_and_revocation
         .unwrap_err();
     assert_eq!(env_err.code(), Code::InvalidArgument);
 
-    // 6. RemoveSandbox atomically revokes proxy profile and closes listener.
     client
         .remove_sandbox(RemoveSandboxRequest {
             sandbox_id: "sb-net-1".into(),
@@ -499,7 +482,6 @@ async fn grpc_workspace_cas_incremental_sync_security_and_git_merge_back() {
     let channel = connect_channel(&sock_path).await;
     let mut client = SandboxServiceClient::new(channel);
 
-    // 1. Initialize a real host Git repository.
     let host_repo = tmp.path().join("host-repo");
     fs::create_dir_all(&host_repo).unwrap();
     run_git(&host_repo, &["init", "-b", "main"]);
@@ -510,7 +492,6 @@ async fn grpc_workspace_cas_incremental_sync_security_and_git_merge_back() {
     run_git(&host_repo, &["add", "."]);
     run_git(&host_repo, &["commit", "-m", "initial commit"]);
 
-    // 2. Snapshot host Git repo into CAS branch `main`.
     let snap = client
         .snapshot_workspace(SnapshotWorkspaceRequest {
             host_path: host_repo.to_string_lossy().into_owned(),
@@ -528,7 +509,6 @@ async fn grpc_workspace_cas_incremental_sync_security_and_git_merge_back() {
     assert!(snap.git_is_clean);
     assert_eq!(snap.git_head_oid.len(), 40);
 
-    // 3. List and zero-copy fork `main` -> `agent/run-1`.
     let branches = client
         .list_workspace_branches(ListWorkspaceBranchesRequest {})
         .await
@@ -550,7 +530,6 @@ async fn grpc_workspace_cas_incremental_sync_security_and_git_merge_back() {
         .unwrap();
     assert_eq!(forked.name, "agent/run-1");
 
-    // 4. Attach a stateful mock guest peer backed by a temp directory acting as guest `/workspace`.
     let guest_root = tmp.path().join("guest-ws");
     fs::create_dir_all(&guest_root).unwrap();
     let guest_root_task = guest_root.clone();
@@ -601,7 +580,6 @@ async fn grpc_workspace_cas_incremental_sync_security_and_git_merge_back() {
                         }
                         CopyDirection::GuestToHost => {
                             let payload = if start.guest_path == "/evil-ws" {
-                                // Malicious guest attempting `.git/config` injection!
                                 let mut evil = Vec::new();
                                 {
                                     let gz = GzEncoder::new(&mut evil, Compression::fast());
@@ -656,7 +634,6 @@ async fn grpc_workspace_cas_incremental_sync_security_and_git_merge_back() {
                 }
                 MsgType::ExecStart => {
                     let start = ExecStart::decode(&frame.payload).unwrap();
-                    // Execute incremental delete paths against `guest_root_task`.
                     if start.argv.first().is_some_and(|a| a == "/bin/rm") {
                         for arg in start.argv.iter().skip(3) {
                             if let Some(rel) = arg.strip_prefix("/workspace/") {
@@ -712,7 +689,6 @@ async fn grpc_workspace_cas_incremental_sync_security_and_git_merge_back() {
     mgr.register_managed_sandbox("sb-ws-1".into(), String::new(), None, Some(console))
         .unwrap();
 
-    // 5. Initial push into sandbox (full sync).
     let push1 = client
         .sync_workspace_to_sandbox(SyncWorkspaceToSandboxRequest {
             sandbox_id: "sb-ws-1".into(),
@@ -730,7 +706,6 @@ async fn grpc_workspace_cas_incremental_sync_security_and_git_merge_back() {
         "print('v1')\n"
     );
 
-    // GetSandbox reports attached workspace metadata.
     let sb = client
         .get_sandbox(GetSandboxRequest {
             sandbox_id: "sb-ws-1".into(),
@@ -742,7 +717,6 @@ async fn grpc_workspace_cas_incremental_sync_security_and_git_merge_back() {
         .unwrap();
     assert_eq!(sb.workspace.unwrap().branch, "agent/run-1");
 
-    // 6. Simulate guest coding-agent edits and pull back into CAS branch `agent/run-1`.
     fs::write(guest_root.join("app.py"), "print('v2 from agent')\n").unwrap();
     fs::write(guest_root.join("feature.py"), "def feat(): return 42\n").unwrap();
 
@@ -766,7 +740,6 @@ async fn grpc_workspace_cas_incremental_sync_security_and_git_merge_back() {
     assert_eq!(diff_stats.added, 1);
     assert_eq!(diff_stats.modified, 1);
 
-    // 7. Diff with unified patch.
     let diff = client
         .diff_workspace(DiffWorkspaceRequest {
             base_ref: "main".into(),
@@ -782,8 +755,6 @@ async fn grpc_workspace_cas_incremental_sync_security_and_git_merge_back() {
     assert!(diff.unified_patch.contains("+print('v2 from agent')"));
     assert!(diff.unified_patch.contains("feature.py"));
 
-    // 8. Incremental delta push of `main` back into `sb-ws-1` skips unchanged `readme.md` AND
-    //    deletes `feature.py` safely!
     let push2 = client
         .sync_workspace_to_sandbox(SyncWorkspaceToSandboxRequest {
             sandbox_id: "sb-ws-1".into(),
@@ -803,7 +774,6 @@ async fn grpc_workspace_cas_incremental_sync_security_and_git_merge_back() {
         "print('v1')\n"
     );
 
-    // 9. Security checks (Invariant I7): reject root `/` mount, traversal, and `.git/config` pull.
     let root_err = client
         .sync_workspace_to_sandbox(SyncWorkspaceToSandboxRequest {
             sandbox_id: "sb-ws-1".into(),
@@ -838,7 +808,6 @@ async fn grpc_workspace_cas_incremental_sync_security_and_git_merge_back() {
         .unwrap_err();
     assert_eq!(git_inject_err.code(), Code::InvalidArgument);
 
-    // 10. Drift-checked merge-back dry-run & failure on conflicting host edit.
     fs::write(host_repo.join("app.py"), "print('host conflict')\n").unwrap();
     let dry = client
         .merge_back_workspace(MergeBackWorkspaceRequest {
@@ -872,8 +841,6 @@ async fn grpc_workspace_cas_incremental_sync_security_and_git_merge_back() {
         .unwrap_err();
     assert_eq!(blocked.code(), Code::FailedPrecondition);
 
-    // 11. Merge back to a brand-new isolated Git branch (`new-branch`) leaving host worktree
-    //     untouched! Also exercise inferred `base_ref` (omitted -> uses `agent/run-1`'s parent).
     fs::write(host_repo.join("app.py"), "print('v1')\n").unwrap();
     let git_merged = client
         .merge_back_workspace(MergeBackWorkspaceRequest {
@@ -896,7 +863,6 @@ async fn grpc_workspace_cas_incremental_sync_security_and_git_merge_back() {
     assert_eq!(git_merged.git_branch, "pumice/agent-run-1");
     assert_eq!(git_merged.git_commit_oid.len(), 40);
 
-    // Diff by raw 64-hex commit digests works identically to branch names.
     let base_commit_hex = snap.commit.as_ref().unwrap().commit_id.clone();
     let target_commit_hex = pull.commit.as_ref().unwrap().commit_id.clone();
     let hex_diff = client
@@ -911,7 +877,6 @@ async fn grpc_workspace_cas_incremental_sync_security_and_git_merge_back() {
         .into_inner();
     assert_eq!(hex_diff.entries.len(), 2);
 
-    // Forking a non-existent branch returns NotFound; duplicate target returns FailedPrecondition.
     let fork_missing = client
         .fork_workspace_branch(ForkWorkspaceBranchRequest {
             source_branch: "does-not-exist".into(),
@@ -930,19 +895,16 @@ async fn grpc_workspace_cas_incremental_sync_security_and_git_merge_back() {
         .unwrap_err();
     assert_eq!(fork_dup.code(), Code::FailedPrecondition);
 
-    // Active host working tree remains untouched (`main` still has v1 and no feature.py).
     assert_eq!(
         fs::read_to_string(host_repo.join("app.py")).unwrap(),
         "print('v1')\n"
     );
     assert!(!host_repo.join("feature.py").exists());
-    // Isolated Git branch has the exact agent commit!
     assert_eq!(
         run_git(&host_repo, &["show", "pumice/agent-run-1:feature.py"]),
         "def feat(): return 42\n"
     );
 
-    // 12. Delete CAS branch.
     let del = client
         .delete_workspace_branch(DeleteWorkspaceBranchRequest {
             branch: "agent/run-1".into(),
@@ -968,10 +930,6 @@ async fn grpc_rollback_invalidates_workspace_sync_and_type_change_incremental_sy
     let channel = connect_channel(&sock_path).await;
     let mut client = SandboxServiceClient::new(channel);
 
-    // Prepare branches:
-    // - v1: keep.txt + dir_or_file/child.txt + file_or_dir (file)
-    // - v2: keep.txt + added.txt + dir_or_file/child.txt + file_or_dir (file)
-    // - v3: keep.txt + dir_or_file (file!) + file_or_dir/nested.txt (dir!)
     let v1_dir = tmp.path().join("src-v1");
     fs::create_dir_all(v1_dir.join("dir_or_file")).unwrap();
     fs::write(v1_dir.join("keep.txt"), "keep\n").unwrap();
@@ -1002,7 +960,6 @@ async fn grpc_rollback_invalidates_workspace_sync_and_type_change_incremental_sy
             .unwrap();
     }
 
-    // Spawn mock guest whose `/workspace` mirrors guest extraction + `/bin/rm -rf --`.
     let ctrl_sock = tmp.path().join("rb-ctrl.sock");
     let listener = UnixListener::bind(&ctrl_sock).unwrap();
     let guest_root = tmp.path().join("guest-ws");
@@ -1034,8 +991,6 @@ async fn grpc_rollback_invalidates_workspace_sync_and_type_change_incremental_sy
                     if frame.header.is_eof() {
                         let dec = GzDecoder::new(copy_buf.as_slice());
                         let mut archive = tar::Archive::new(dec);
-                        // Strict extraction: fails with EISDIR/EEXIST if type-changed path was
-                        // not removed first (matching `pumice-agent::copy::extract_tar_reader`).
                         archive.unpack(&guest_root_task).unwrap();
                         let done = CopyDone {
                             bytes_transferred: copy_buf.len() as u64,
@@ -1103,7 +1058,6 @@ async fn grpc_rollback_invalidates_workspace_sync_and_type_change_incremental_sy
             .await
             .unwrap(),
     );
-    // Seed a parent checkpoint so RollbackSandbox is enabled.
     let (snap, mem) = mgr
         .checkpoints()
         .prepare_checkpoint_paths("cp-parent")
@@ -1141,7 +1095,6 @@ async fn grpc_rollback_invalidates_workspace_sync_and_type_change_incremental_sy
     mgr.register_managed_sandbox("sb-rb-ws".into(), "cp-parent".into(), None, Some(console))
         .unwrap();
 
-    // 1. Initial push of `v1`.
     let push1 = client
         .sync_workspace_to_sandbox(SyncWorkspaceToSandboxRequest {
             sandbox_id: "sb-rb-ws".into(),
@@ -1158,7 +1111,6 @@ async fn grpc_rollback_invalidates_workspace_sync_and_type_change_incremental_sy
         "keep\n"
     );
 
-    // 2. Rollback sandbox (simulates tmpfs overlay reverting `/workspace` to empty).
     fs::remove_dir_all(&guest_root).unwrap();
     fs::create_dir_all(&guest_root).unwrap();
     let rb = client
@@ -1170,8 +1122,6 @@ async fn grpc_rollback_invalidates_workspace_sync_and_type_change_incremental_sy
         .into_inner();
     assert!(rb.sandbox.unwrap().workspace.is_none());
 
-    // 3. Push `v2` after rollback: MUST fall back to full sync so `keep.txt` is restored (not
-    //    skipped as "unchanged" against a stale pre-rollback tree)!
     let push_after_rb = client
         .sync_workspace_to_sandbox(SyncWorkspaceToSandboxRequest {
             sandbox_id: "sb-rb-ws".into(),
@@ -1195,8 +1145,6 @@ async fn grpc_rollback_invalidates_workspace_sync_and_type_change_incremental_sy
         "added\n"
     );
 
-    // 4. Incremental push `v2` -> `v3` swaps `dir_or_file` (dir->file) and `file_or_dir`
-    //    (file->dir) AND deletes `added.txt`.
     let push_tc = client
         .sync_workspace_to_sandbox(SyncWorkspaceToSandboxRequest {
             sandbox_id: "sb-rb-ws".into(),
@@ -1218,8 +1166,6 @@ async fn grpc_rollback_invalidates_workspace_sync_and_type_change_incremental_sy
         "now-dir\n"
     );
 
-    // 5. Explicit `full_sync = true` back to `v1` must also remove stale `file_or_dir/nested.txt`
-    //    and replace swapped entry types cleanly.
     let push_full = client
         .sync_workspace_to_sandbox(SyncWorkspaceToSandboxRequest {
             sandbox_id: "sb-rb-ws".into(),
@@ -1265,8 +1211,6 @@ async fn live_kvm_e2e_network_secret_placeholder_workspace_sync_and_checkpoint_s
         return;
     }
 
-    // Start an offline host-local mock upstream HTTP server on 127.0.0.1:0 so the real microVM
-    // guest can prove end-to-end HTTP proxy tunneling, secret injection, and response scrubbing.
     let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let upstream_addr = upstream.local_addr().unwrap();
     let upstream_seen = Arc::new(tokio::sync::Mutex::new(Vec::<String>::new()));
@@ -1365,8 +1309,6 @@ async fn live_kvm_e2e_network_secret_placeholder_workspace_sync_and_checkpoint_s
         ..Default::default()
     };
 
-    // 1. Boot real microVM with NetworkConfig (default-deny + secret placeholder) +
-    //    WorkspaceConfig.
     let created = client
         .create_sandbox(CreateSandboxRequest {
             name: "path-b-kvm".into(),
@@ -1392,12 +1334,6 @@ async fn live_kvm_e2e_network_secret_placeholder_workspace_sync_and_checkpoint_s
     assert_ne!(placeholder, real_secret);
     assert_eq!(created.workspace.as_ref().unwrap().branch, "kvm-ws");
 
-    // 2. Run inside real Linux guest:
-    //    - Verify env has guest loopback proxy + placeholder (NEVER real secret)
-    //    - Verify `/workspace/hello.txt` exists without FUSE, then edit it
-    //    - Connect to `http://127.0.0.1:3128` -> allowlisted upstream receives injected real secret
-    //      and echoed secret is scrubbed back to placeholder before guest reads
-    //    - Unlisted host & 169.254.169.254 return 403
     let guest_script = format!(
         "set -eu\n\
          echo PROXY=$HTTP_PROXY\n\
@@ -1522,7 +1458,6 @@ async fn live_kvm_e2e_network_secret_placeholder_workspace_sync_and_checkpoint_s
         assert!(seen[1].contains("/large"));
     }
 
-    // 3. Pull modified workspace from real guest and merge back to host directory.
     let pulled = client
         .sync_workspace_from_sandbox(SyncWorkspaceFromSandboxRequest {
             sandbox_id: created.id.clone(),
@@ -1551,9 +1486,6 @@ async fn live_kvm_e2e_network_secret_placeholder_workspace_sync_and_checkpoint_s
         "from-kvm-guest\n"
     );
 
-    // 4. Create checkpoint from this sandbox and fork an OFFLINE child -> verify parent's ephemeral
-    //    proxy URL and secret placeholder were stripped from checkpoint default_env AND Port 1
-    //    proxy tunnel fails closed when networking is disabled!
     let cp = client
         .create_checkpoint(CreateCheckpointRequest {
             sandbox_id: created.id.clone(),
@@ -1615,8 +1547,6 @@ async fn live_kvm_e2e_network_secret_placeholder_workspace_sync_and_checkpoint_s
         "offline sandbox tunnel should fail closed: {child_out}"
     );
 
-    // 5. Fork a networked child from `cp`, verify tunnel works, perform `PUT /vm/rollback`, and
-    //    verify post-rollback tunnel works cleanly on the new `epoch_id`.
     let net_child = client
         .fork_sandbox(ForkSandboxRequest {
             checkpoint_id: cp.id.clone(),
@@ -1703,7 +1633,6 @@ async fn live_kvm_e2e_network_secret_placeholder_workspace_sync_and_checkpoint_s
         assert!(seen[3].contains(&format!("Bearer {real_secret}")));
     }
 
-    // 6. Remove sandboxes and verify zero active proxies remain.
     for id in [offline_child.id, net_child.id, created.id] {
         client
             .remove_sandbox(RemoveSandboxRequest {

@@ -549,7 +549,6 @@ where
         }
     }
 
-    // Client closed stdin: cancel all in-flight RPCs so sandboxes return to READY cleanly.
     cancels.cancel_all();
     for handle in handles {
         let _ = handle.await;
@@ -639,7 +638,6 @@ where
             match resp {
                 Ok(http_resp) if http_resp.status == StatusCode::ACCEPTED => {
                     // JSON-RPC notifications receive 202 Accepted and MUST emit nothing to stdout.
-                    // If a request with an `id` unexpectedly received 202, emit an error so the caller does not hang.
                     if let Some(id) = req_id {
                         let _ = out_clone.send(jsonrpc_error(
                             id,
@@ -987,8 +985,6 @@ mod tests {
             other => panic!("unexpected command: {other:?}"),
         }
 
-        // Flag before `config` also parses identically, and `--profile` stays local to `mcp`
-        // (never colliding on `mcp config`).
         let before_subcmd = Cli::try_parse_from([
             "pumice",
             "mcp",

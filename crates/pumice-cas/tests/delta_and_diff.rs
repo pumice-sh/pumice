@@ -29,7 +29,6 @@ mod tests {
         let store = WorkspaceStore::open(tmp.path().join("cas")).expect("open store");
         let ws = tmp.path().join("ws");
 
-        // Unchanged large subtree.
         for i in 0..10 {
             write_file(
                 &ws,
@@ -52,7 +51,6 @@ mod tests {
             .snapshot_directory(&ws, &IngestOptions::default())
             .expect("base snapshot");
 
-        // Save a copy of base for `git apply --check`.
         let apply_target = tmp.path().join("apply_target");
         store
             .checkout_tree(base.tree, &apply_target, &CheckoutOptions::default())
@@ -65,7 +63,6 @@ mod tests {
             .expect("git init");
         assert!(init.success());
 
-        // Mutate workspace: edit src/lib.rs, add new.txt, delete remove_me.txt, chmod bin/tool.sh.
         write_file(
             &ws,
             "src/lib.rs",
@@ -108,7 +105,6 @@ mod tests {
         assert!(patch.contains("new file mode 100644"));
         assert!(patch.contains("deleted file mode 100644"));
 
-        // Verify `git apply --check` accepts our generated unified patch verbatim!
         let patch_file = tmp.path().join("review.patch");
         fs::write(&patch_file, &patch).expect("write patch file");
         let check = Command::new("git")
@@ -132,7 +128,6 @@ mod tests {
         let store = WorkspaceStore::open(tmp.path().join("cas")).expect("open store");
         let ws = tmp.path().join("ws");
 
-        // Large unchanged payload + nested dir + symlink + type-change fixtures.
         let big_blob = vec![b'A'; 128 * 1024];
         write_file(&ws, "large/unchanged.dat", &big_blob, 0o644);
         write_file(&ws, "keep.txt", b"unchanged text\n", 0o644);
@@ -146,7 +141,6 @@ mod tests {
             .snapshot_directory(&ws, &IngestOptions::default())
             .expect("base snapshot");
 
-        // Materialize base into a separate host sync directory and record inode of unchanged file.
         let sync_dir = tmp.path().join("sync_target");
         store
             .checkout_tree(base.tree, &sync_dir, &CheckoutOptions::default())
@@ -155,7 +149,6 @@ mod tests {
             .expect("stat unchanged")
             .ino();
 
-        // Mutate workspace to target state.
         write_file(&ws, "modify.txt", b"v2 updated\n", 0o644);
         write_file(&ws, "added/new.txt", b"hello delta\n", 0o644);
         fs::remove_dir_all(ws.join("old_dir")).expect("remove old_dir");
@@ -170,7 +163,6 @@ mod tests {
             .snapshot_directory(&ws, &IngestOptions::default())
             .expect("target snapshot");
 
-        // Plan and export delta bundle; verify huge byte savings vs full tar.
         let full_tar = store
             .export_tree_tar(target.tree, Compression::None)
             .expect("full tar");
@@ -193,7 +185,6 @@ mod tests {
             full_tar.len()
         );
 
-        // Apply delta bundle into a second independent CAS store seeded with `base`.
         let store2 = WorkspaceStore::open(tmp.path().join("cas2")).expect("open cas2");
         let base_tar = store
             .export_tree_tar(base.tree, Compression::None)
@@ -208,7 +199,6 @@ mod tests {
             .expect("apply delta bundle");
         assert_eq!(rebuilt, target.tree);
 
-        // Tampered target digest must fail with DeltaTargetMismatch.
         let mut bad_bundle = bundle.clone();
         bad_bundle.target_tree = Digest::from_bytes(b"wrong");
         let err = store2
@@ -219,7 +209,6 @@ mod tests {
             "err={err}"
         );
 
-        // Incremental host directory sync updates sync_dir in place without rewriting unchanged.dat.
         let sync_stats = store
             .sync_directory_incremental(base.tree, target.tree, &sync_dir, &SyncOptions::default())
             .expect("sync incremental");
@@ -269,7 +258,6 @@ mod tests {
             .expect("git init");
         assert!(init.success());
 
-        // Modify lines 2 and 19 (separated by >6 context lines -> 2 separate hunks).
         let updated_lines = base_lines
             .replace("line 02\n", "line 02 EDITED\n")
             .replace("line 19\n", "line 19 EDITED\n");

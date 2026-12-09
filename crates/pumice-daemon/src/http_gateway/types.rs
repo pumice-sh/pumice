@@ -319,10 +319,6 @@ pub fn encode_base64(input: &[u8]) -> String {
     out
 }
 
-// ---------------------------------------------------------------------------
-// Health & Capabilities
-// ---------------------------------------------------------------------------
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HealthzResponse {
     pub status: &'static str,
@@ -371,10 +367,6 @@ pub struct CapabilitiesResponseJson {
     pub rootfs_fs_mode: String,
     pub host: HostDiagnosticsJson,
 }
-
-// ---------------------------------------------------------------------------
-// Enums (SCREAMING_SNAKE_CASE matching pumice-cli --json & TypeScript SDK)
-// ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -460,10 +452,6 @@ pub enum WorkspaceGitMergeModeJson {
     WorkingTree,
     NewBranch,
 }
-
-// ---------------------------------------------------------------------------
-// Shared Resource & Config DTOs
-// ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct SecretPlaceholderConfigJson {

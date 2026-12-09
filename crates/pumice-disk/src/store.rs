@@ -141,7 +141,6 @@ impl<F: DiskFormatter> DiskStore<F> {
         if src_id == dst_id {
             return Err(DiskError::AlreadyExists(self.disk_path(dst_id)));
         }
-        // Acquire locks in deterministic lexicographical order to avoid contention deadlocks.
         let (_first_lock, _second_lock) = if src_id < dst_id {
             (self.acquire_lock(src_id)?, self.acquire_lock(dst_id)?)
         } else {
@@ -194,7 +193,6 @@ impl<F: DiskFormatter> DiskStore<F> {
         ) {
             Ok(rep) => rep,
             Err(err) => {
-                // Remove empty snapshot directory if this was the first snapshot attempt.
                 let _ = fs::remove_dir(&snap_dir);
                 return Err(err);
             }

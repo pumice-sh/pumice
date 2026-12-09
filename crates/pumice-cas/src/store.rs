@@ -414,7 +414,6 @@ impl WorkspaceStore {
             return Ok(None);
         }
 
-        // Any common ancestor reachable from another common ancestor is dominated (not an LCA).
         let mut dominated: BTreeSet<Digest> = BTreeSet::new();
         for &cid in &common {
             if dominated.contains(&cid) {
@@ -652,8 +651,6 @@ impl WorkspaceStore {
         let mut stats = CheckoutStats::default();
         let mut dir_modes: Vec<(RelPath, EntryMode)> = Vec::new();
 
-        // Phase 1: create directories with default writable permissions so children can be
-        // materialized even inside read-only (e.g. 0o555) directories.
         for (path, entry) in &entries {
             if let FlatEntry::Dir { mode } = entry {
                 let _ = create_dir_chain_no_symlinks(&canonical_root, path)?;
@@ -662,7 +659,6 @@ impl WorkspaceStore {
             }
         }
 
-        // Phase 2: write regular files with O_NOFOLLOW atomic staging.
         for (path, entry) in &entries {
             if let FlatEntry::File { digest, mode, .. } = entry {
                 let bytes = self.objects.get_blob(*digest)?;
@@ -674,7 +670,6 @@ impl WorkspaceStore {
             }
         }
 
-        // Phase 3: create validated relative symlinks.
         for (path, entry) in &entries {
             if let FlatEntry::Symlink { target } = entry {
                 create_symlink_nofollow(
@@ -688,7 +683,6 @@ impl WorkspaceStore {
             }
         }
 
-        // Phase 4: apply exact directory permissions deepest-first (children before parents).
         let mut dir_paths: Vec<RelPath> = dir_modes.iter().map(|(p, _)| p.clone()).collect();
         sort_deepest_first(&mut dir_paths);
         let mode_lookup: BTreeMap<RelPath, EntryMode> = dir_modes.into_iter().collect();

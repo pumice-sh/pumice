@@ -404,7 +404,6 @@ impl ArtifactHydrator {
         .await
         .context("cache compress task panicked")??;
 
-        // Upload data blob BEFORE manifest JSON so readers never see a dangling manifest.
         let img_key = Self::cache_image_key(key);
         self.client
             .put_object_from_file(&img_key, &gz_tmp, "application/gzip")

@@ -1,5 +1,3 @@
-//! Operator-only Remote CAS Delta Sync HTTP handlers (`/v1/cas/*`).
-
 use std::collections::{BTreeMap, HashSet, VecDeque};
 
 use axum::Extension;
@@ -27,27 +25,23 @@ use super::types::{
 /// Maximum accepted raw blob upload size for `PUT /v1/cas/blobs/{digest}` (64 MiB).
 pub const MAX_CAS_BLOB_BYTES: usize = 64 * 1024 * 1024;
 
-/// Request payload for `POST /v1/cas/missing-blobs`.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct CasMissingBlobsRequestJson {
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub digests: Vec<String>,
 }
 
-/// Response payload for `POST /v1/cas/missing-blobs`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CasMissingBlobsResponseJson {
     pub missing: Vec<String>,
 }
 
-/// Response payload for `PUT /v1/cas/blobs/{digest}`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CasPutBlobResponseJson {
     pub digest: String,
     pub size: u64,
 }
 
-/// Request payload for `POST /v1/cas/commits`.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct CasCommitRequestJson {
     #[serde(default, deserialize_with = "deserialize_null_default")]
@@ -60,7 +54,6 @@ pub struct CasCommitRequestJson {
     pub author: String,
 }
 
-/// Response payload for `POST /v1/cas/commits`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CasCommitResponseJson {
     pub branch: String,
@@ -73,7 +66,6 @@ pub struct CasCommitResponseJson {
     pub deduplicated_blobs: u64,
 }
 
-/// Request payload for `POST /v1/cas/export-delta`.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct CasExportDeltaRequestJson {
     #[serde(default)]
@@ -84,7 +76,6 @@ pub struct CasExportDeltaRequestJson {
     pub target_branch: String,
 }
 
-/// Self-contained JSON response payload for `POST /v1/cas/export-delta`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CasExportDeltaResponseJson {
     pub base_tree: String,

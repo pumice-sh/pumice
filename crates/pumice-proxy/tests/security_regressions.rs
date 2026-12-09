@@ -1,6 +1,3 @@
-//! Adversarial regression tests covering security invariants, HTTP edge cases, concurrency
-//! limits, IPv6, chunked bodies, redirects, and the standalone `pumice-proxy` binary.
-
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -46,9 +43,6 @@ async fn send_raw_http_tcp(proxy_addr: SocketAddr, raw_request: &str) -> String 
 mod tests {
     use super::*;
 
-    /// Bug 1: `PrivateIpPolicy::AllowExplicitCidrs` must STILL block domain-resolved private IPs
-    /// (DNS rebinding) even when an explicit CIDR rule covers that IP, and must block cloud
-    /// metadata IPs wrapped in NAT64 / 6to4 / IPv4-translated IPv6 prefixes.
     #[tokio::test]
     async fn allow_explicit_cidrs_blocks_domain_dns_rebinding_and_embedded_ipv6_metadata() {
         let mut policy_builder = EgressPolicy::builder();
@@ -70,7 +64,6 @@ mod tests {
             [IpAddr::V4(Ipv4Addr::new(10, 10, 1, 5))],
         );
 
-        // Domain DNS-rebinding to an explicitly allowed private CIDR MUST be blocked!
         let rebind_err = resolve_and_validate(&resolver, &policy, "attacker.example.com", 8080)
             .await
             .expect_err("domain-resolved private IP must be blocked under AllowExplicitCidrs");
@@ -82,13 +75,11 @@ mod tests {
             "expected SsrfBlocked, got {rebind_err:?}"
         );
 
-        // Direct IP literal inside the explicit CIDR IS allowed.
         let direct = resolve_and_validate(&resolver, &policy, "10.10.1.5", 8080)
             .await
             .expect("direct IP in explicit CIDR should be allowed");
         assert_eq!(direct.len(), 1);
 
-        // NAT64 and 6to4 wrapped cloud metadata IPs MUST still require /128 exact match!
         assert!(
             matches!(
                 policy.evaluate_host("[64:ff9b::169.254.169.254]", 80),
@@ -105,8 +96,6 @@ mod tests {
         );
     }
 
-    /// Bug 2a: `CONNECT` tunnels must retain the connection semaphore permit until closed so a
-    /// compromised guest cannot bypass `max_concurrent_connections`.
     #[tokio::test]
     async fn connect_tunnel_holds_concurrency_permit_until_closed() {
         let echo_listener = TcpListener::bind("127.0.0.1:0")
@@ -157,7 +146,6 @@ mod tests {
             .await
             .expect("spawn proxy");
 
-        // Open tunnel #1 (consumes the sole permit).
         let mut c1 = TcpStream::connect(handle.local_addr())
             .await
             .expect("connect 1");
@@ -173,10 +161,8 @@ mod tests {
                 .starts_with("HTTP/1.1 200 OK")
         );
 
-        // Give the HTTP server task time to hand off the upgraded stream; the permit MUST still be held!
         tokio::time::sleep(Duration::from_millis(50)).await;
 
-        // Attempt tunnel #2 while tunnel #1 is still open: proxy must drop the connection immediately.
         let mut c2 = TcpStream::connect(handle.local_addr())
             .await
             .expect("connect 2");
@@ -191,7 +177,6 @@ mod tests {
             String::from_utf8_lossy(&buf2)
         );
 
-        // Close tunnel #1 -> permit is released -> tunnel #3 succeeds.
         drop(c1);
         tokio::time::sleep(Duration::from_millis(50)).await;
 
@@ -212,8 +197,6 @@ mod tests {
         echo_task.abort();
     }
 
-    /// Bug 2b: `tunnel_idle_timeout` must reset on active traffic (true idle timeout), and close
-    /// once traffic goes silent.
     #[tokio::test]
     async fn connect_tunnel_idle_timeout_allows_active_stream_and_closes_when_idle() {
         let echo_listener = TcpListener::bind("127.0.0.1:0")
@@ -273,8 +256,6 @@ mod tests {
                 .starts_with("HTTP/1.1 200 OK")
         );
 
-        // Send 4 heartbeats spaced 120ms apart (total 480ms > 250ms idle timeout).
-        // A true idle timeout must keep the active tunnel alive across all 4 beats!
         for i in 0..4u8 {
             tokio::time::sleep(Duration::from_millis(120)).await;
             let msg = [b'p', b'i', b'n', b'g', b'0' + i];
@@ -290,7 +271,6 @@ mod tests {
             assert_eq!(reply, msg);
         }
 
-        // Now go completely silent and verify the idle timeout closes the tunnel.
         let mut eof_buf = [0u8; 16];
         let closed = tokio::time::timeout(Duration::from_secs(2), client.read(&mut eof_buf))
             .await
@@ -304,9 +284,6 @@ mod tests {
         echo_task.abort();
     }
 
-    /// Bug 3: `HEAD` preserves upstream `Content-Length`, `204 No Content` omits `Content-Length`,
-    /// and `302 Found` does NOT follow redirects and scrubs secrets (including percent-encoded)
-    /// from the `Location` header.
     #[tokio::test]
     async fn preserves_head_204_semantics_and_scrubs_302_redirect_location() {
         let special_secret = "sk/live+key=123&end";
@@ -406,7 +383,6 @@ mod tests {
             .await
             .expect("spawn proxy");
 
-        // 1. HEAD must preserve Content-Length: 1048576 (NOT overwrite to 0!).
         let head_req = format!(
             "HEAD http://proto.test:{port}/artifact HTTP/1.1\r\nHost: proto.test:{port}\r\nConnection: close\r\n\r\n"
         );
@@ -422,7 +398,6 @@ mod tests {
             "HEAD response must preserve upstream Content-Length: {head_resp}"
         );
 
-        // 2. 204 No Content must NOT contain Content-Length.
         let empty_req = format!(
             "DELETE http://proto.test:{port}/empty HTTP/1.1\r\nHost: proto.test:{port}\r\nConnection: close\r\n\r\n"
         );
@@ -436,7 +411,6 @@ mod tests {
             "204 response must not include Content-Length: {empty_resp}"
         );
 
-        // 3. 302 Found must NOT be followed and must scrub raw, percent-encoded, and non-Authorization Basic echoes!
         let redir_req = format!(
             "GET http://proto.test:{port}/redirect HTTP/1.1\r\nHost: proto.test:{port}\r\nAuthorization: Bearer {placeholder}\r\nConnection: close\r\n\r\n"
         );
@@ -463,7 +437,6 @@ mod tests {
         upstream_task.abort();
     }
 
-    /// Bug 4: Slowloris request body stall must return 408 Request Timeout instead of hanging.
     #[tokio::test]
     async fn slowloris_incomplete_request_body_times_out_with_408() {
         let mut policy_builder = EgressPolicy::builder();
@@ -494,7 +467,6 @@ mod tests {
         let mut client = TcpStream::connect(handle.local_addr())
             .await
             .expect("connect");
-        // Advertise 100 bytes but send only 5 bytes and stall.
         client
             .write_all(
                 b"POST http://slow.test:80/upload HTTP/1.1\r\nHost: slow.test:80\r\nContent-Length: 100\r\n\r\nhello",
@@ -516,8 +488,6 @@ mod tests {
         handle.shutdown().await;
     }
 
-    /// Bug 5a: `SecretVault::inject_request` must NOT leave real secrets partially mutated into
-    /// `headers` if URI rewriting fails with `InvalidRewrittenHttp`.
     #[test]
     fn inject_request_is_atomic_when_uri_rewrite_fails() {
         let ph = PlaceholderToken::generate();
@@ -550,7 +520,6 @@ mod tests {
             err,
             pumice_proxy::SecretInjectionError::InvalidRewrittenHttp { .. }
         ));
-        // Headers MUST NOT have been mutated with the real secret!
         assert_eq!(
             headers.get(AUTHORIZATION).expect("auth"),
             &format!("Bearer {ph}"),
@@ -558,8 +527,6 @@ mod tests {
         );
     }
 
-    /// Bug 5b: SSRF-blocked request containing an authorized placeholder must NOT falsely
-    /// increment `metrics.secrets_injected`.
     #[tokio::test]
     async fn ssrf_blocked_request_does_not_increment_secrets_injected_metric() {
         let ph = PlaceholderToken::generate();
@@ -616,7 +583,6 @@ mod tests {
         handle.shutdown().await;
     }
 
-    /// Bug 6: IPv6 CIDR with port (`[2606:4700::/32]:443`) parses cleanly and `[127.0.0.1]` is rejected.
     #[test]
     fn ipv6_cidr_with_port_and_bracket_validation() {
         let rule = AllowRule::parse_spec("[2606:4700::/32]:443")
@@ -630,8 +596,6 @@ mod tests {
         );
     }
 
-    /// Untested edge cases: chunked transfer-encoding with split placeholder, oversized chunked
-    /// body, IPv6 literal HTTP + CONNECT, and concurrent SandboxRegistry mutations.
     #[tokio::test]
     async fn chunked_body_split_placeholder_and_oversized_chunked_body() {
         let listener = TcpListener::bind("127.0.0.1:0")
@@ -713,7 +677,6 @@ mod tests {
             .await
             .expect("spawn proxy");
 
-        // Split the placeholder right in the middle across two HTTP/1.1 chunks!
         let ph_str = ph.as_str();
         let (part1, part2) = ph_str.split_at(ph_str.len() / 2);
         let chunk1 = format!("tok={part1}");
@@ -744,7 +707,6 @@ mod tests {
         let upstream_bodies = received.lock().await.clone();
         assert_eq!(upstream_bodies, vec![format!("tok={real}&ok=1")]);
 
-        // Oversized chunked request (> 128 bytes) must return 413.
         let big = "Z".repeat(200);
         let big_chunked_req = format!(
             "POST http://chunk.test:{port}/ingest HTTP/1.1\r\n\
@@ -765,11 +727,9 @@ mod tests {
         upstream_task.abort();
     }
 
-    /// IPv6 literal HTTP forward request and IPv6 literal `CONNECT [::1]:port` end-to-end.
     #[tokio::test]
     async fn ipv6_literal_http_and_connect_work_end_to_end() {
         let Ok(v6_http) = TcpListener::bind("[::1]:0").await else {
-            // Skip cleanly only if host kernel disables IPv6 loopback.
             return;
         };
         let v6_http_port = v6_http.local_addr().expect("v6 addr").port();
@@ -847,7 +807,6 @@ mod tests {
         client.read_exact(&mut pong).await.expect("pong");
         assert_eq!(&pong, b"v6-ping");
 
-        // Ensure IpAddr::V6(::1) check works cleanly too.
         let _ = Ipv6Addr::LOCALHOST;
 
         handle.shutdown().await;
@@ -855,9 +814,6 @@ mod tests {
         echo_task.abort();
     }
 
-    /// Bug 7 & 8: Standalone `pumice-proxy` binary prints flushed `--print-guest-env` JSON on
-    /// stdout without hanging, serves UDS traffic with 0600 socket permissions, and shuts down
-    /// cleanly on `SIGTERM`.
     #[tokio::test]
     async fn standalone_binary_print_guest_env_uds_permissions_and_sigterm_shutdown() {
         let secret_file = NamedTempFile::new().expect("secret file");
@@ -915,7 +871,6 @@ mod tests {
             .take()
             .expect("piped stdout");
 
-        // Must receive the complete JSON object promptly WITHOUT hanging on block-buffered stdout!
         let read_task = tokio::task::spawn_blocking(move || {
             use std::io::{BufRead as _, BufReader};
             let mut reader = BufReader::new(stdout);
@@ -947,7 +902,6 @@ mod tests {
         assert!(placeholder.starts_with("pumice_secret_"));
         assert!(!placeholder.contains("sk-binary-secret"));
 
-        // Verify socket file exists with 0600 permissions (owner-only).
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
@@ -956,7 +910,6 @@ mod tests {
             assert_eq!(mode, 0o600, "UDS proxy socket should have 0600 permissions");
         }
 
-        // Send an HTTP request over the UDS socket -> default-deny 403.
         let mut stream = UnixStream::connect(&sock_path)
             .await
             .expect("connect to cli UDS");
@@ -975,7 +928,6 @@ mod tests {
             "default-deny CLI proxy should return 403: {resp_str}"
         );
 
-        // Send SIGTERM to the exact child PID and verify clean exit + socket cleanup.
         let mut child = child_guard.0.take().expect("child present");
         let pid = child.id();
         let status = std::process::Command::new("kill")
@@ -1001,8 +953,6 @@ mod tests {
         );
     }
 
-    /// Bug 9: `ProxyFileConfig` rejects unknown fields (catches typos) and supports partial
-    /// `InjectionTargets` objects.
     #[test]
     fn config_rejects_unknown_fields_and_accepts_partial_targets() {
         let typo_json = r#"{"allowed_host": ["api.openai.com"]}"#;
@@ -1019,8 +969,6 @@ mod tests {
         assert!(targets.allows_body());
     }
 
-    /// Concurrent `SandboxRegistry::upsert` / `remove` under active proxy traffic never panics or
-    /// deadlocks.
     #[tokio::test]
     async fn concurrent_sandbox_registry_mutations_under_traffic() {
         let sandbox_id = SandboxId::try_new("sb-churn").expect("id");
@@ -1066,7 +1014,6 @@ mod tests {
         handle.shutdown().await;
     }
 
-    /// Slowloris incomplete HTTP request headers must time out and release the connection permit.
     #[tokio::test]
     async fn slowloris_incomplete_request_headers_times_out_and_releases_permit() {
         let limits = ProxyLimits {
@@ -1086,7 +1033,6 @@ mod tests {
             .await
             .expect("spawn proxy");
 
-        // Send incomplete HTTP request headers (missing terminating `\r\n`) and stall.
         let mut slow = TcpStream::connect(handle.local_addr())
             .await
             .expect("connect slow");
@@ -1100,7 +1046,6 @@ mod tests {
             .expect("proxy must close stalled header connection within header_read_timeout");
         closed.expect("read EOF/response after header_read_timeout");
 
-        // Permit must now be free for a subsequent client.
         let resp = send_raw_http_tcp(
             handle.local_addr(),
             "GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n",
@@ -1114,8 +1059,6 @@ mod tests {
         handle.shutdown().await;
     }
 
-    /// Multi-secret Basic auth reports all scrubbed secret names and JSON-escaped secrets are
-    /// scrubbed from response bodies.
     #[test]
     fn scrubs_json_escaped_and_multi_secret_basic_auth_completely() {
         let ph_user = PlaceholderToken::generate();
@@ -1189,7 +1132,6 @@ mod tests {
         );
     }
 
-    /// Oversized upstream response body returns `502 Bad Gateway` cleanly without leaking tasks.
     #[tokio::test]
     async fn oversized_upstream_response_returns_502() {
         let listener = TcpListener::bind("127.0.0.1:0")

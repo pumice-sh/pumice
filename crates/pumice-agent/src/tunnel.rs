@@ -19,17 +19,12 @@ use pumice_proto::wire::{
 use crate::exec::{DATA_TX_HIGH_WATER, DATA_TX_LOW_WATER, epoll_add, epoll_del};
 use crate::transport::{PortChannel, set_nonblock_cloexec};
 
-/// Initial byte credit advertised to the host for host -> guest `NetData` per connection.
 const GUEST_NET_INITIAL_CREDIT: u32 = DEFAULT_NET_CREDIT;
 
-/// Replenish credit back to the host once this many inbound bytes have been written to the
-/// guest TCP socket.
 const NET_CREDIT_REPLENISH_THRESHOLD: u32 = 64 * 1024;
 
-/// Hard cap on concurrent active guest loopback proxy connections to bound PID 1 FD & memory use.
 const MAX_CONCURRENT_TUNNELS: usize = 256;
 
-/// Hard cap on buffered host -> guest bytes per connection if peer violates credit.
 const MAX_CONN_RX_BUFFER: usize = (DEFAULT_NET_CREDIT as usize) * 2;
 
 const LISTEN_BACKLOG: libc::c_int = 128;
@@ -380,8 +375,6 @@ impl TunnelManager {
             return;
         }
 
-        // If the host closed cleanly while buffered inbound bytes are still draining to a slow
-        // local socket, let `EPOLLOUT` finish draining before closing the FD.
         if msg.reason == NetCloseReason::Normal && !conn.rx_queue.is_empty() {
             conn.peer_closed = true;
             conn.rx_eof = true;

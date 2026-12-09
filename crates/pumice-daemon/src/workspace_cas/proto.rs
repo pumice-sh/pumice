@@ -1,5 +1,3 @@
-//! Protobuf conversions and `CasError` -> `SandboxError` mapping for CAS workspaces.
-
 use pumice_cas::{
     CasError, Commit, DiffEntry, Digest, DriftReason, FlatEntry, HostDriftConflict, TreeDiff,
 };

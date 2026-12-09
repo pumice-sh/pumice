@@ -1,6 +1,3 @@
-//! Integration tests for offline OCI image import (`pumice image import|ls|inspect|rm`) and
-//! `--warm` baseline capture.
-
 mod common;
 
 use std::fs;
@@ -170,7 +167,6 @@ fn run_multi_image_cas_lifecycle(fs_flag: &str) {
     fs::set_permissions(&fake_agent, fs::Permissions::from_mode(0o755)).unwrap();
     fs::write(&fake_kernel, b"fake-vmlinux-kernel-image").unwrap();
 
-    // 12 KiB shared payload (3 x 4 KiB chunks) plus distinct per-image payloads.
     let mut shared_payload = Vec::with_capacity(12 * 1024);
     for idx in 0..3u8 {
         shared_payload.extend(std::iter::repeat_n(0x40 + idx, 4096));
@@ -197,7 +193,6 @@ fn run_multi_image_cas_lifecycle(fs_flag: &str) {
 
     let pumice_bin = env!("CARGO_BIN_EXE_pumice");
 
-    // 1. Import first image.
     let imp1 = Command::new(pumice_bin)
         .args([
             "--json",
@@ -232,7 +227,6 @@ fn run_multi_image_cas_lifecycle(fs_flag: &str) {
     assert!(sum1["cas"]["logical_bytes"].as_u64().unwrap() >= 12 * 1024 + 2500);
     assert!(sum1["cas"]["unique_blob_count"].as_u64().unwrap() >= 4);
 
-    // 2. Import second image sharing the 12 KiB base layer + runtime files.
     let imp2 = Command::new(pumice_bin)
         .args([
             "--json",
@@ -272,7 +266,6 @@ fn run_multi_image_cas_lifecycle(fs_flag: &str) {
     );
     assert!(sum2["cas"]["unique_blob_count"].as_u64().unwrap() >= 1);
 
-    // 3. `image ls` (--json and human)
     let ls_json = Command::new(pumice_bin)
         .args([
             "--json",
@@ -300,7 +293,6 @@ fn run_multi_image_cas_lifecycle(fs_flag: &str) {
     assert!(ls_stdout.contains("DEDUP SAVED"), "stdout={ls_stdout}");
     assert!(ls_stdout.contains("img-two"), "stdout={ls_stdout}");
 
-    // 4. `image inspect` (--json and human)
     let insp_json = Command::new(pumice_bin)
         .args([
             "--json",
@@ -331,7 +323,6 @@ fn run_multi_image_cas_lifecycle(fs_flag: &str) {
     let insp_stdout = String::from_utf8_lossy(&insp_human.stdout);
     assert!(insp_stdout.contains("CAS Shared:"), "stdout={insp_stdout}");
 
-    // 5. `image rm img-one` preserves shared blobs referenced by `img-two`.
     let rm1 = Command::new(pumice_bin)
         .args([
             "--json",
@@ -353,7 +344,6 @@ fn run_multi_image_cas_lifecycle(fs_flag: &str) {
     assert_eq!(store.refcount(shared_chunk_0).unwrap(), 1);
     assert_eq!(store.refcount(unique_one_digest).unwrap(), 0);
 
-    // 6. `image gc` reclaims `img-one` unique blobs while retaining `img-two` blobs.
     let gc1 = Command::new(pumice_bin)
         .args([
             "--json",
@@ -373,7 +363,6 @@ fn run_multi_image_cas_lifecycle(fs_flag: &str) {
     assert!(store.has_blob(shared_chunk_0));
     assert!(!store.has_blob(unique_one_digest));
 
-    // 7. Remove `img-two` and run `image gc` again (human output check as well).
     let rm2 = Command::new(pumice_bin)
         .args([
             "image",
@@ -420,7 +409,6 @@ mod tests {
         let server = common::MockServer::start().await;
         let pumice_bin = env!("CARGO_BIN_EXE_pumice");
 
-        // 1. Import Docker-save .tar.gz with --warm against the mock UDS gRPC server.
         let import_out = tokio::process::Command::new(pumice_bin)
             .args([
                 "--socket",
@@ -466,8 +454,6 @@ mod tests {
         let warm_cp = summary["warm_checkpoint_id"].as_str().unwrap();
         assert!(warm_cp.starts_with("ckpt-"), "warm_cp={warm_cp}");
 
-        // Verify debugfs sees baked /sbin/pumice-agent (via /usr/sbin), /etc/pumice/env, and
-        // whiteout applied.
         let rootfs_img = images_dir.join("demo-swe/rootfs.ext4");
         let dbg = Command::new("debugfs")
             .args([
@@ -500,7 +486,6 @@ mod tests {
         assert!(app_ls.contains("added.txt"), "app_ls={app_ls}");
         assert!(!app_ls.contains("stale.txt"), "whiteout failed: {app_ls}");
 
-        // 2. `pumice image ls --json`
         let ls_out = Command::new(pumice_bin)
             .args([
                 "--json",
@@ -516,7 +501,6 @@ mod tests {
         assert_eq!(list.as_array().unwrap().len(), 1);
         assert_eq!(list[0]["name"], "demo-swe");
 
-        // 3. `pumice image inspect demo-swe --json`
         let inspect_out = Command::new(pumice_bin)
             .args([
                 "--json",
@@ -536,7 +520,6 @@ mod tests {
         );
         assert_eq!(inspected["image_config"]["working_dir"], "/app");
 
-        // 4. `pumice sandbox create --image demo-swe` resolves imported image dir cleanly.
         let create_out = tokio::process::Command::new(pumice_bin)
             .args([
                 "--socket",
@@ -558,7 +541,6 @@ mod tests {
             String::from_utf8_lossy(&create_out.stderr)
         );
 
-        // 5. `pumice image rm demo-swe --json`
         let rm_out = Command::new(pumice_bin)
             .args([
                 "--json",
@@ -581,8 +563,6 @@ mod tests {
         let blobs = layout.join("blobs/sha256");
         fs::create_dir_all(&blobs).unwrap();
 
-        // Build a layer with 5,500 tiny files (> default 4,096 inodes on a 64 MiB ext4), plus a
-        // `0000` `/etc/shadow` regular file and `0000` `/var/empty` directory.
         let mut raw_tar = Vec::new();
         {
             let mut builder = Builder::new(&mut raw_tar);
@@ -798,8 +778,6 @@ mod tests {
                 .contains("rootfstype=erofs")
         );
 
-        // Relative `--images-dir` must work with Docker fallback (`-v` requires absolute host
-        // paths).
         let rel_import_out = Command::new(pumice_bin)
             .current_dir(tmp.path())
             .args([
@@ -978,7 +956,6 @@ mod tests {
         let d_shared = pumice_cas::Digest::from_bytes(&shared_payload);
         assert_eq!(store.refcount(d_v1).unwrap(), 1);
 
-        // Overwrite with --force using v2.
         let imp2 = Command::new(pumice_bin)
             .args([
                 "--json",
@@ -1039,7 +1016,6 @@ mod tests {
         let shared_payload = vec![0x6Au8; 4096];
         let pumice_bin = env!("CARGO_BIN_EXE_pumice");
 
-        // Spawn 4 concurrent `pumice image import` OS processes against the same CAS store.
         let mut children = Vec::new();
         for idx in 0..4u8 {
             let tar_path = tmp.path().join(format!("proc-{idx}.tar.gz"));
@@ -1089,8 +1065,6 @@ mod tests {
         assert_eq!(store.refcount(d_shared).unwrap(), 4);
         assert_eq!(store.list_images().unwrap().len(), 4);
 
-        // Manually delete `proc-0` directory (without `pumice image rm`), then verify `image gc`
-        // prunes its orphaned CAS manifest and reclaims its unique blob while keeping `proc-1..3`.
         fs::remove_dir_all(images_dir.join("proc-0")).unwrap();
         let d_proc0 = pumice_cas::Digest::from_bytes(&vec![0x80u8; 1024]);
         let gc_out = Command::new(pumice_bin)

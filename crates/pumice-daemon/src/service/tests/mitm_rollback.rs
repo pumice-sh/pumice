@@ -1,5 +1,3 @@
-//! Unit test verifying MITM toggle and rollback safety when guest CA installation fails.
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -114,7 +112,6 @@ async fn grpc_update_sandbox_network_mitm_toggle_and_ca_install_failure_rollback
     mgr.register_managed_sandbox("sb-mitm-grpc".into(), String::new(), None, Some(console))
         .unwrap();
 
-    // 1. Disabled -> MITM with simulated install failure rolls back cleanly (no leaked proxy).
     fail_ca_copy.store(true, Ordering::SeqCst);
     let mitm_req = NetworkConfig {
         enabled: true,
@@ -134,7 +131,6 @@ async fn grpc_update_sandbox_network_mitm_toggle_and_ca_install_failure_rollback
     assert_eq!(mgr.proxies().active_count(), 0);
     assert!(!mgr.proxies().is_registered("sb-mitm-grpc"));
 
-    // 2. Now allow install to succeed: false/disabled -> true installs valid PEM & CA env vars.
     fail_ca_copy.store(false, Ordering::SeqCst);
     let resp1 = client
         .update_sandbox_network(UpdateSandboxNetworkRequest {
@@ -159,7 +155,6 @@ async fn grpc_update_sandbox_network_mitm_toggle_and_ca_install_failure_rollback
         );
     }
 
-    // 3. Disable MITM -> CA env vars removed from default_env.
     let non_mitm_req = NetworkConfig {
         enabled: true,
         allowed_hosts: vec!["api.openai.com:443".into()],
@@ -180,7 +175,6 @@ async fn grpc_update_sandbox_network_mitm_toggle_and_ca_install_failure_rollback
         assert!(!entry.default_env.contains_key("SSL_CERT_FILE"));
     }
 
-    // 4. Re-enable MITM -> must still install the valid non-empty CA PEM!
     let resp3 = client
         .update_sandbox_network(UpdateSandboxNetworkRequest {
             sandbox_id: "sb-mitm-grpc".into(),
@@ -202,7 +196,6 @@ async fn grpc_update_sandbox_network_mitm_toggle_and_ca_install_failure_rollback
         assert_eq!(cas[1].1, net1.mitm_ca_cert_pem.as_bytes());
     }
 
-    // 5. Fail CA install on custom path change -> state rolls back to prior MITM config.
     fail_ca_copy.store(true, Ordering::SeqCst);
     let custom_path_req = NetworkConfig {
         enabled: true,

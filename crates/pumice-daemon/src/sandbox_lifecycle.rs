@@ -1,5 +1,3 @@
-//! Sandbox lifecycle orchestration: warm baseline (`C0`), cold boot, fork, and checkpointing.
-
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
@@ -26,8 +24,6 @@ use crate::vmm_proc::{ColdBootConfig, DEFAULT_SPIN_WINDOW_US, DataDriveConfig, D
 use crate::workspace_cas::ValidatedWorkspaceSpec;
 
 impl SandboxManager {
-    /// Fail fast with `FailedPrecondition` if `/dev/kvm` is unusable or no Firecracker binary is
-    /// configured, before mutating sandbox state or spawning a child process (Plan AE1).
     fn require_vmm_prereqs(&self) -> Result<(), SandboxError> {
         use std::sync::atomic::Ordering;
         let kvm_res = if self.kvm_create_vm_verified.load(Ordering::Acquire) {
@@ -188,8 +184,6 @@ impl SandboxManager {
         self: &Arc<Self>,
         params: CreateSandboxParams,
     ) -> Result<(SandboxInfo, u64), SandboxError> {
-        // Validate Path B network/secret-placeholder and workspace configs before host KVM checks
-        // so malformed allowlists, missing secrets, or bad paths fail fast with InvalidArgument.
         let network_spec = match params.network.as_ref() {
             Some(cfg) => self.proxies.validate_config(cfg, Some(&params.env))?,
             None => None,
@@ -518,8 +512,6 @@ impl SandboxManager {
         }
 
         let sandbox_id = format!("sb-{}", short_uuid());
-        // Match the `VirtioConsole` epoch persisted in the checkpoint so guest replies are
-        // accepted.
         let initial_epoch = cp.epoch_id;
 
         let verified_stub = VerifiedAssets {
@@ -889,8 +881,6 @@ impl SandboxManager {
             );
         }
 
-        // VMM resumed cleanly; transition Checkpointing -> Ready before returning any snapshot
-        // error.
         if let Ok(mut guard) = self.sandboxes.write()
             && let Some(entry) = guard.get_mut(sandbox_id)
             && entry.phase == SandboxPhase::Checkpointing

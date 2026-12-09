@@ -1485,7 +1485,6 @@ mod tests {
             man_a.logical_bytes,
             u64::try_from(base_file.len() + shared_chunk.len()).unwrap()
         );
-        // base.bin = [shared_chunk, unique_a]; base-copy.bin = [shared_chunk] (intra-image dedup)
         assert_eq!(man_a.unique_blob_count, 2);
         assert_eq!(man_a.shared_blob_count, 0);
         assert_eq!(
@@ -1524,7 +1523,6 @@ mod tests {
         assert_eq!(store.refcount(unique_a_digest).unwrap(), 1);
         assert_eq!(store.refcount(unique_b_digest).unwrap(), 1);
 
-        // Idempotent re-import of python-app must preserve refcounts and dedup numbers.
         let man_b2 = store
             .import_rootfs_dir("python-app", "erofs", Some(&tmp.path().join("b")), &root_b)
             .unwrap();
@@ -1533,7 +1531,6 @@ mod tests {
         assert_eq!(store.refcount(shared_digest).unwrap(), 2);
         assert_eq!(store.refcount(unique_b_digest).unwrap(), 1);
 
-        // Removing alpine-base preserves shared_digest for python-app; gc only reclaims unique_a.
         store.remove_image("alpine-base").unwrap();
         assert_eq!(store.refcount(shared_digest).unwrap(), 1);
         assert_eq!(store.refcount(unique_a_digest).unwrap(), 0);
@@ -1548,7 +1545,6 @@ mod tests {
         assert!(store.has_blob(unique_b_digest));
         assert!(!store.has_blob(unique_a_digest));
 
-        // Removing the last image lets gc reclaim the remaining shared and unique blobs.
         store.remove_image("python-app").unwrap();
         let gc2 = store.gc().unwrap();
         assert_eq!(gc2.removed_blobs, 2);

@@ -813,7 +813,6 @@ mod tests {
         .unwrap();
         cfg.save_to_path(&cfg_path).unwrap();
 
-        // 1. No URL, no profile, allow_active_default = false -> None (keeps UDS mode).
         let uds = resolve_named_connection_with_path(
             ProfileKind::Remote,
             Some(&cfg_path),
@@ -827,7 +826,6 @@ mod tests {
         .unwrap();
         assert!(uds.is_none());
 
-        // 2. No URL, no profile, allow_active_default = true -> active_profile (`home`).
         let active = resolve_named_connection_with_path(
             ProfileKind::Remote,
             Some(&cfg_path),
@@ -845,7 +843,6 @@ mod tests {
         assert_eq!(active.ca_cert, Some(PathBuf::from("/etc/pumice/home.pem")));
         assert_eq!(active.profile_name.as_deref(), Some("home"));
 
-        // 3. Explicit URL without profile does NOT inherit token/ca_cert from active profile.
         let explicit_only = resolve_named_connection_with_path(
             ProfileKind::Remote,
             Some(&cfg_path),
@@ -863,7 +860,6 @@ mod tests {
         assert_eq!(explicit_only.ca_cert, None);
         assert_eq!(explicit_only.profile_name, None);
 
-        // 4. Named profile + individual field overrides.
         let overridden = resolve_named_connection_with_path(
             ProfileKind::Remote,
             Some(&cfg_path),
@@ -909,12 +905,10 @@ mod tests {
             .unwrap();
         cfg.save_to_path(&cfg_path).unwrap();
 
-        // Remote active profile remains untouched while active hub profile is `prod`.
         let reloaded = ProfileConfig::load_or_default_from_path(&cfg_path).unwrap();
         assert_eq!(reloaded.active_profile.as_deref(), Some("home"));
         assert_eq!(reloaded.active_hub_profile.as_deref(), Some("prod"));
 
-        // Precedence: --hub-profile + explicit overrides > --hub > active_hub_profile.
         let from_active = resolve_named_connection_with_path(
             ProfileKind::Hub,
             Some(&cfg_path),

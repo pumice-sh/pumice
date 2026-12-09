@@ -395,7 +395,6 @@ mod tests {
         assert!(created);
         assert_eq!(l1.state, LeaseState::Pending);
 
-        // Idempotent retry returns existing lease even when max_concurrent_per_pr == 1.
         let (l1_dup, created_dup) = store
             .create_or_get_lease_with_quota(NewLeaseRecord {
                 lease_id: "ls-different".to_owned(),
@@ -418,7 +417,6 @@ mod tests {
         assert!(!created_dup);
         assert_eq!(l1_dup.lease_id, "ls-1");
 
-        // Second distinct idempotency key hits PR concurrency quota.
         let err = store
             .create_or_get_lease_with_quota(NewLeaseRecord {
                 lease_id: "ls-2".to_owned(),

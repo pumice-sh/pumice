@@ -1,5 +1,3 @@
-//! CLI integration tests against an in-process mock `SandboxService` UDS server.
-
 #![allow(
     clippy::tests_outside_test_module,
     reason = "integration test crate defines top-level #[test] functions"
@@ -36,7 +34,6 @@ async fn run_pumice(socket: &Path, args: &[&str]) -> std::process::Output {
 async fn cli_sandbox_checkpoint_fork_rollback_json_and_human() {
     let server = MockServer::start().await;
 
-    // 1. daemon status against live mock UDS
     let status_out = run_pumice(&server.socket_path, &["daemon", "status", "--json"]).await;
     assert!(
         status_out.status.success(),
@@ -47,14 +44,12 @@ async fn cli_sandbox_checkpoint_fork_rollback_json_and_human() {
     assert_eq!(status_json["running"], true);
     assert_eq!(status_json["capabilities"]["daemon_version"], "0.1.0-mock");
 
-    // daemon status against non-existent socket returns non-zero
     let missing_sock = server.socket_path.with_file_name("missing.sock");
     let stopped_out = run_pumice(&missing_sock, &["daemon", "status", "--json"]).await;
     assert!(!stopped_out.status.success());
     let stopped_json: Value = serde_json::from_slice(&stopped_out.stdout).unwrap();
     assert_eq!(stopped_json["running"], false);
 
-    // 2. sandbox create (--json)
     let create_out = run_pumice(
         &server.socket_path,
         &[
@@ -79,7 +74,6 @@ async fn cli_sandbox_checkpoint_fork_rollback_json_and_human() {
     assert_eq!(created["sandbox"]["mem_size_mib"], 512);
     assert_eq!(created["boot_us"], 12_500);
 
-    // 3. sandbox ls & get (human + --json)
     let ls_human = run_pumice(&server.socket_path, &["sandbox", "ls"]).await;
     assert!(ls_human.status.success());
     let ls_text = String::from_utf8_lossy(&ls_human.stdout);
@@ -92,7 +86,6 @@ async fn cli_sandbox_checkpoint_fork_rollback_json_and_human() {
     assert_eq!(get_json["id"], sb_id);
     assert_eq!(get_json["state"], "READY");
 
-    // 4. checkpoint create & ls (--sandbox filter)
     let ckpt_out = run_pumice(
         &server.socket_path,
         &["checkpoint", "create", &sb_id, "--name", "c0", "--json"],
@@ -112,7 +105,6 @@ async fn cli_sandbox_checkpoint_fork_rollback_json_and_human() {
     let ckpt_ls_json: Value = serde_json::from_slice(&ckpt_ls.stdout).unwrap();
     assert_eq!(ckpt_ls_json["checkpoints"].as_array().unwrap().len(), 1);
 
-    // 5. sandbox fork & rollback
     let fork_out = run_pumice(
         &server.socket_path,
         &["sandbox", "fork", &ckpt_id, "--name", "worker-1", "--json"],
@@ -134,7 +126,6 @@ async fn cli_sandbox_checkpoint_fork_rollback_json_and_human() {
     assert_eq!(rb_json["epoch_id"], 2);
     assert_eq!(rb_json["dirty_pages_discarded"], 128);
 
-    // 6. sandbox rm & checkpoint rm
     let rm_fork = run_pumice(&server.socket_path, &["sandbox", "rm", &fork_id, "--json"]).await;
     assert!(rm_fork.status.success());
     let rm_ckpt = run_pumice(
@@ -160,7 +151,6 @@ async fn cli_sandbox_run_streaming_ndjson_and_exit_code() {
     .unwrap();
     let sb_id = created["sandbox"]["id"].as_str().unwrap().to_string();
 
-    // Human mode: live stdout/stderr separation + exact guest exit code propagation (42)
     let out = run_pumice(
         &server.socket_path,
         &[
@@ -200,7 +190,6 @@ async fn cli_sandbox_run_streaming_ndjson_and_exit_code() {
         Some("bar")
     );
 
-    // --json mode: NDJSON events on stdout, zero stray text, exit code 42
     let ndjson_out = run_pumice(
         &server.socket_path,
         &[
@@ -251,7 +240,6 @@ async fn cli_sandbox_run_forwards_sigint_and_cancels_stream() {
         .expect("spawn pumice sandbox run");
 
     let mut stdout_reader = BufReader::new(child.stdout.take().unwrap()).lines();
-    // Wait until the first NDJSON stdout event ("sleeping\n") arrives so we know the RPC stream is active.
     let first_line = stdout_reader
         .next_line()
         .await
@@ -261,7 +249,6 @@ async fn cli_sandbox_run_forwards_sigint_and_cancels_stream() {
     assert_eq!(first_ev["event"], "stdout");
     assert_eq!(first_ev["data"], "sleeping\n");
 
-    // Send SIGINT to the child process.
     let pid = i32::try_from(child.id().expect("child pid")).unwrap();
     // SAFETY: `pid` is the valid PID of the child process we just spawned.
     let rc = unsafe { libc::kill(pid, libc::SIGINT) };
@@ -280,7 +267,6 @@ async fn cli_sandbox_run_forwards_sigint_and_cancels_stream() {
     let status = child.wait().await.expect("wait child");
     assert_eq!(status.code(), Some(130));
 
-    // Verify server observed stream cancellation.
     server.state.wait_for_cancelled().await;
     assert!(server.state.cancelled_runs.load(Ordering::SeqCst) >= 1);
 }
@@ -298,7 +284,6 @@ async fn cli_sandbox_cp_single_file_and_directory_roundtrip() {
     .unwrap();
     let sb_id = created["sandbox"]["id"].as_str().unwrap().to_string();
 
-    // 1. Single file upload & download
     let src_file = tmp.path().join("script.sh");
     fs::write(&src_file, b"#!/bin/sh\necho ok\n").unwrap();
     let dst_spec = format!("{sb_id}:/workspace/script.sh");
@@ -341,7 +326,6 @@ async fn cli_sandbox_cp_single_file_and_directory_roundtrip() {
     );
     assert_eq!(fs::read(&dl_file_path).unwrap(), b"#!/bin/sh\necho ok\n");
 
-    // 2. Directory tar.gz upload & download
     let src_dir = tmp.path().join("proj");
     fs::create_dir_all(src_dir.join("sub")).unwrap();
     fs::write(src_dir.join("README.md"), b"# Pumice\n").unwrap();
@@ -398,7 +382,6 @@ async fn cli_checkpoint_tree_ls_and_recursive_rm() {
     .unwrap();
     let sb0_id = sb0["sandbox"]["id"].as_str().unwrap().to_string();
 
-    // C0 (depth 0)
     let c0: Value = serde_json::from_slice(
         &run_pumice(
             &server.socket_path,
@@ -412,7 +395,6 @@ async fn cli_checkpoint_tree_ls_and_recursive_rm() {
     assert_eq!(c0["checkpoint"]["depth"], 0);
     assert_eq!(c0["checkpoint"]["parent_checkpoint_id"], "");
 
-    // Fork sb1 from C0 -> create C1 (depth 1)
     let sb1: Value = serde_json::from_slice(
         &run_pumice(&server.socket_path, &["sandbox", "fork", &c0_id, "--json"])
             .await
@@ -433,7 +415,6 @@ async fn cli_checkpoint_tree_ls_and_recursive_rm() {
     assert_eq!(c1["checkpoint"]["depth"], 1);
     assert_eq!(c1["checkpoint"]["parent_checkpoint_id"], c0_id);
 
-    // Fork sb2 from C1 -> create C2 (depth 2)
     let sb2: Value = serde_json::from_slice(
         &run_pumice(&server.socket_path, &["sandbox", "fork", &c1_id, "--json"])
             .await
@@ -454,7 +435,6 @@ async fn cli_checkpoint_tree_ls_and_recursive_rm() {
     assert_eq!(c2["checkpoint"]["depth"], 2);
     assert_eq!(c2["checkpoint"]["parent_checkpoint_id"], c1_id);
 
-    // Tree rendering shows C0 -> C1 -> C2 with Unicode tree connectors and descendant refs.
     let tree_out = run_pumice(&server.socket_path, &["checkpoint", "ls", "--tree"]).await;
     assert!(tree_out.status.success());
     let tree_str = String::from_utf8_lossy(&tree_out.stdout);
@@ -469,7 +449,6 @@ async fn cli_checkpoint_tree_ls_and_recursive_rm() {
     );
     assert!(tree_str.contains("desc_refs=1"), "tree:\n{tree_str}");
 
-    // Filter by --parent and --ancestor
     let parent_ls: Value = serde_json::from_slice(
         &run_pumice(
             &server.socket_path,
@@ -504,8 +483,6 @@ async fn cli_checkpoint_tree_ls_and_recursive_rm() {
         .collect();
     assert_eq!(anc_ids, vec![c1_id.as_str(), c2_id.as_str()]);
 
-    // Remove sandboxes so tree can be GC'd, then verify non-recursive rm fails on C0 and
-    // recursive rm removes [C2, C1, C0].
     assert!(
         run_pumice(&server.socket_path, &["sandbox", "rm", &sb2_id])
             .await

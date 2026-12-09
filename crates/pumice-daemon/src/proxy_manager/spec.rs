@@ -1,5 +1,3 @@
-//! Network & secret specification validation, secret binding loading, and registration builders.
-
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -29,7 +27,6 @@ pub const MITM_CA_ENV_KEYS: [&str; 5] = [
     "GIT_SSL_CAINFO",
 ];
 
-/// Default `NO_PROXY` list injected alongside proxy URLs.
 const DEFAULT_NO_PROXY: &str = "localhost,127.0.0.1,::1";
 
 /// Validated, host-side ready network & secret specification constructed before VM boot/fork.

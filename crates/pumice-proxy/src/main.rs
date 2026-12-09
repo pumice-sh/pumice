@@ -1,6 +1,3 @@
-//! Standalone host-side `pumice-proxy` binary for running a default-deny egress and zero-trust
-//! secret-injection proxy over TCP or a Unix domain socket.
-
 use std::io::Write as _;
 use std::net::SocketAddr;
 use std::path::PathBuf;

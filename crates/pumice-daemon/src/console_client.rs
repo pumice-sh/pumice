@@ -27,9 +27,7 @@ pub use crate::console_transport::{ConsoleClientError, ExecWireEvent, NetOpenHan
 
 /// Maximum single `CopyChunk` payload size sent by the daemon (64 KiB, well under 256 KiB cap).
 pub const COPY_CHUNK_SIZE: usize = 64 * 1024;
-/// Initial credit granted to the guest for `Exec` stdout/stderr streams.
 const EXEC_INITIAL_CREDIT: u32 = DEFAULT_FLOW_CREDIT;
-/// Initial credit granted to the guest for `CopyFromGuest` streams.
 const COPY_INITIAL_CREDIT: u32 = 256 * 1024;
 
 /// Handle to an active `ExecStart` request on [`ConsoleClient`].
@@ -921,8 +919,6 @@ mod tests {
             )
             .await;
 
-            // Simulate Port 0 `CopyDone` arriving BEFORE Port 1 `CopyChunk` +
-            // `CopyChunk(FLAG_EOF)`.
             let done = CopyDone {
                 bytes_transferred: 12,
                 files_transferred: 1,
@@ -980,8 +976,6 @@ mod tests {
             let start = read_one_frame(&mut conn, &mut rx_buf).await;
             let (ep, req_id) = (start.header.epoch_id, start.header.req_id);
 
-            // Simulate Port 1 `CopyChunk` + `CopyChunk(FLAG_EOF)` arriving BEFORE Port 0 `CopyAck`
-            // and `CopyDone` across independent virtqueues.
             write_frame(
                 &mut conn,
                 Frame::new(
@@ -1048,14 +1042,12 @@ mod tests {
         let upstream_addr = upstream_listener.local_addr().unwrap();
         let (hold_tx, mut hold_rx) = tokio::sync::oneshot::channel::<()>();
         let server_task = tokio::spawn(async move {
-            // Connection 1: echo back everything received.
             let (mut s1, _) = upstream_listener.accept().await.unwrap();
             let mut body = Vec::new();
             s1.read_to_end(&mut body).await.unwrap();
             s1.write_all(&body).await.unwrap();
             s1.shutdown().await.unwrap();
 
-            // Connection 2: stay open until rollback drops it.
             let (mut s2, _) = upstream_listener.accept().await.unwrap();
             let mut buf = [0u8; 32];
             let n = s2.read(&mut buf).await.unwrap();
@@ -1074,7 +1066,6 @@ mod tests {
         let mut guest_conn = accept_task.await.unwrap();
         let mut rx_buf = Vec::new();
 
-        // 1. Fail closed when NetOpenHandler is None.
         write_frame(
             &mut guest_conn,
             Frame::new(
@@ -1098,7 +1089,6 @@ mod tests {
         assert_eq!(denied_msg.conn_id, 1);
         assert_eq!(denied_msg.reason, NetCloseReason::PolicyDenied);
 
-        // 2. Wire NetOpenHandler -> relay >256 KiB payload roundtrip with credit replenishment.
         client.set_net_open_handler(Some(Arc::new(move || Some(upstream_addr))));
         write_frame(
             &mut guest_conn,
@@ -1196,7 +1186,6 @@ mod tests {
         assert_eq!(close2_msg.conn_id, 2);
         assert_eq!(close2_msg.reason, NetCloseReason::Normal);
 
-        // 3. Rollback (advance_epoch) aborts active tunnel tasks cleanly.
         write_frame(
             &mut guest_conn,
             Frame::new(
@@ -1280,7 +1269,6 @@ mod tests {
         let ack = read_one_frame(&mut guest_conn, &mut rx_buf).await;
         assert_eq!(ack.header.msg_type, MsgType::NetOpenAck);
 
-        // Send initial headers so mock proxy writes 403 and closes.
         write_frame(
             &mut guest_conn,
             Frame::new(
@@ -1301,7 +1289,6 @@ mod tests {
         .await;
         closed_rx.await.unwrap();
 
-        // Send extra body chunks AFTER proxy closed its socket; host must still deliver the 403.
         for _ in 0..3 {
             write_frame(
                 &mut guest_conn,

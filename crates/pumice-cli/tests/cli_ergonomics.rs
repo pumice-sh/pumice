@@ -3,12 +3,6 @@
     reason = "integration test crate defines top-level #[test] functions"
 )]
 
-//! Integration tests for M2 CLI Ergonomics:
-//! - `pumice remote add|use|ls|rm` (`PUMICE_CONFIG`, XDG fallback, `0600`/`0700` perms, redaction)
-//! - `pumice token mint|ls|revoke` against an in-process `HttpGatewayServer`
-//! - `pumice mcp config` for `claude-code`, `cursor`, `codex`, `generic`, `--inline-token`
-//! - `pumice workspace push|pull|merge-back --profile ...` & `pumice mcp --remote-profile ...`
-
 mod common;
 
 use std::collections::BTreeSet;
@@ -352,13 +346,11 @@ async fn remote_profile_crud_permissions_xdg_precedence_and_redaction() {
     let home_str = home_dir.to_str().unwrap();
     let secret_tok = "super-secret-operator-token-xyz";
 
-    // Empty `ls` prints setup hint cleanly.
     let empty_ls = run_pumice_with_env(&["remote", "ls"], &[("PUMICE_CONFIG", cfg_str)]).await;
     assert!(empty_ls.status.success());
     let empty_stdout = String::from_utf8_lossy(&empty_ls.stdout);
     assert!(empty_stdout.contains("pumice remote add home"));
 
-    // Invalid profile names rejected.
     for bad in ["..", ".", "bad/name", "a..b", "bad space"] {
         let out = run_pumice_with_env(
             &["remote", "add", bad, "--url", "https://kvm-host:8443"],
@@ -368,7 +360,6 @@ async fn remote_profile_crud_permissions_xdg_precedence_and_redaction() {
         assert!(!out.status.success(), "expected failure for name {bad:?}");
     }
 
-    // `PUMICE_CONFIG` wins over XDG_CONFIG_HOME and HOME.
     let add_home = run_pumice_with_env(
         &[
             "remote",
@@ -405,7 +396,6 @@ async fn remote_profile_crud_permissions_xdg_precedence_and_redaction() {
         assert_eq!(mode, 0o600);
     }
 
-    // Add second profile without `--use`; active remains `home`.
     let add_staging = run_pumice_with_env(
         &["remote", "add", "staging", "--url", "http://127.0.0.1:8080"],
         &[("PUMICE_CONFIG", cfg_str)],
@@ -413,7 +403,6 @@ async fn remote_profile_crud_permissions_xdg_precedence_and_redaction() {
     .await;
     assert!(add_staging.status.success());
 
-    // `remote ls` (human and JSON) NEVER exposes plaintext token.
     let ls_human = run_pumice_with_env(&["remote", "ls"], &[("PUMICE_CONFIG", cfg_str)]).await;
     assert!(ls_human.status.success());
     let ls_human_out = String::from_utf8_lossy(&ls_human.stdout);
@@ -439,7 +428,6 @@ async fn remote_profile_crud_permissions_xdg_precedence_and_redaction() {
     assert_eq!(ls_val["profiles"][1]["name"], "staging");
     assert_eq!(ls_val["profiles"][1]["has_token"], false);
 
-    // `remote use` switches active profile, rejects unknown profile.
     let use_bad =
         run_pumice_with_env(&["remote", "use", "missing"], &[("PUMICE_CONFIG", cfg_str)]).await;
     assert!(!use_bad.status.success());
@@ -448,7 +436,6 @@ async fn remote_profile_crud_permissions_xdg_precedence_and_redaction() {
         run_pumice_with_env(&["remote", "use", "staging"], &[("PUMICE_CONFIG", cfg_str)]).await;
     assert!(use_staging.status.success());
 
-    // `remote rm staging` clears active_profile.
     let rm_staging = run_pumice_with_env(
         &["--json", "remote", "rm", "staging"],
         &[("PUMICE_CONFIG", cfg_str)],
@@ -459,7 +446,6 @@ async fn remote_profile_crud_permissions_xdg_precedence_and_redaction() {
     assert_eq!(rm_val["removed"], true);
     assert_eq!(rm_val["was_active"], true);
 
-    // Verify XDG_CONFIG_HOME fallback and 0700 dir permissions.
     let xdg_add = run_pumice_with_env(
         &["remote", "add", "xdgbox", "--url", "http://127.0.0.1:9090"],
         &[("XDG_CONFIG_HOME", xdg_str), ("HOME", home_str)],
@@ -481,7 +467,6 @@ async fn remote_profile_crud_permissions_xdg_precedence_and_redaction() {
         assert_eq!(file_mode, 0o600);
     }
 
-    // Verify HOME/.config/pumice/config.json fallback when XDG_CONFIG_HOME is empty.
     let home_add = run_pumice_with_env(
         &["remote", "add", "homebox", "--url", "http://127.0.0.1:9091"],
         &[("XDG_CONFIG_HOME", ""), ("HOME", home_str)],
@@ -497,7 +482,6 @@ async fn token_mint_ls_revoke_and_unconfigured_hint() {
     let cfg_path = tmp.path().join("config.json");
     let cfg_str = cfg_path.to_str().unwrap();
 
-    // Unconfigured `token ls` and `token mint` must fail with actionable setup hint.
     let unconf_ls = run_pumice_with_env(&["token", "ls"], &[("PUMICE_CONFIG", cfg_str)]).await;
     assert!(!unconf_ls.status.success());
     let err_msg = String::from_utf8_lossy(&unconf_ls.stderr);
@@ -519,7 +503,6 @@ async fn token_mint_ls_revoke_and_unconfigured_hint() {
     .await;
     assert!(add_out.status.success());
 
-    // Mint scoped token with human TTL `1h` using active profile.
     let mint_out = run_pumice_with_env(
         &[
             "--json",
@@ -551,7 +534,6 @@ async fn token_mint_ls_revoke_and_unconfigured_hint() {
     let expires = minted["expires_at_unix_ms"].as_u64().unwrap();
     assert_eq!(expires - created, 3_600_000);
 
-    // Mint a second token using `2d` TTL and human output, and a third with no optional flags.
     let mint_2d = run_pumice_with_env(
         &["token", "mint", "--ttl", "2d"],
         &[("PUMICE_CONFIG", cfg_str)],
@@ -569,7 +551,6 @@ async fn token_mint_ls_revoke_and_unconfigured_hint() {
     assert!(unscoped_val["workspace_branch"].is_null());
     assert!(unscoped_val["expires_at_unix_ms"].is_null());
 
-    // Invalid TTL `0s` fails.
     let bad_ttl = run_pumice_with_env(
         &["token", "mint", "--ttl", "0s"],
         &[("PUMICE_CONFIG", cfg_str)],
@@ -577,7 +558,6 @@ async fn token_mint_ls_revoke_and_unconfigured_hint() {
     .await;
     assert!(!bad_ttl.status.success());
 
-    // `token ls` returns metadata WITHOUT raw secret tokens.
     let ls_json =
         run_pumice_with_env(&["--json", "token", "ls"], &[("PUMICE_CONFIG", cfg_str)]).await;
     assert!(ls_json.status.success());
@@ -597,7 +577,6 @@ async fn token_mint_ls_revoke_and_unconfigured_hint() {
     assert!(table_str.contains(&token_id));
     assert!(!table_str.contains(&raw_agent_tok));
 
-    // Revoke first token.
     let revoke_out = run_pumice_with_env(
         &["--json", "token", "revoke", &token_id],
         &[("PUMICE_CONFIG", cfg_str)],
@@ -608,7 +587,6 @@ async fn token_mint_ls_revoke_and_unconfigured_hint() {
     assert_eq!(revoke_val["token_id"], token_id);
     assert_eq!(revoke_val["deleted"], true);
 
-    // Revoking again returns 404 failure.
     let revoke_again = run_pumice_with_env(
         &["token", "revoke", &token_id],
         &[("PUMICE_CONFIG", cfg_str)],
@@ -616,7 +594,6 @@ async fn token_mint_ls_revoke_and_unconfigured_hint() {
     .await;
     assert!(!revoke_again.status.success());
 
-    // Explicit `--token` override rejects wrong operator token.
     let bad_override = run_pumice_with_env(
         &["token", "ls", "--token", "wrong-operator-token"],
         &[("PUMICE_CONFIG", cfg_str)],
@@ -635,7 +612,6 @@ async fn mcp_config_generator_clients_redaction_and_inline_token() {
     let cfg_str = cfg_path.to_str().unwrap();
     let secret_tok = "profile-secret-token-should-not-leak";
 
-    // Unconfigured `pumice mcp config` fails with setup hint.
     let unconf = run_pumice_with_env(&["mcp", "config"], &[("PUMICE_CONFIG", cfg_str)]).await;
     assert!(!unconf.status.success());
     assert!(
@@ -668,7 +644,6 @@ async fn mcp_config_generator_clients_redaction_and_inline_token() {
     .await;
     assert!(add_lab.status.success());
 
-    // `--remote-profile lab` selects the non-active profile cleanly.
     let lab_cfg = run_pumice_with_env(
         &["mcp", "config", "--remote-profile", "lab"],
         &[("PUMICE_CONFIG", cfg_str)],
@@ -681,7 +656,6 @@ async fn mcp_config_generator_clients_redaction_and_inline_token() {
         json!(["mcp", "--remote-url", "http://127.0.0.1:8080"])
     );
 
-    // Claude Code (default), Cursor, and Generic JSON never leak plaintext token by default.
     for client_args in [
         vec!["mcp", "config"],
         vec!["mcp", "config", "--client", "claude-code"],
@@ -713,7 +687,6 @@ async fn mcp_config_generator_clients_redaction_and_inline_token() {
         );
     }
 
-    // Codex TOML output without `--json`.
     let codex_out = run_pumice_with_env(
         &["mcp", "config", "--client", "codex"],
         &[("PUMICE_CONFIG", cfg_str)],
@@ -729,7 +702,6 @@ async fn mcp_config_generator_clients_redaction_and_inline_token() {
     assert!(toml_raw.contains("[mcp_servers.pumice.env]"));
     assert!(toml_raw.contains("PUMICE_AGENT_TOKEN = \"${PUMICE_AGENT_TOKEN}\""));
 
-    // Codex with global `--json` outputs valid JSON wrapper.
     let codex_json = run_pumice_with_env(
         &["--json", "mcp", "config", "--client", "codex"],
         &[("PUMICE_CONFIG", cfg_str)],
@@ -746,7 +718,6 @@ async fn mcp_config_generator_clients_redaction_and_inline_token() {
             .contains("[mcp_servers.pumice]")
     );
 
-    // `--inline-token` embeds token and keeps stdout clean JSON while warning on stderr.
     let inline_out = run_pumice_with_env(
         &["mcp", "config", "--client", "claude-code", "--inline-token"],
         &[("PUMICE_CONFIG", cfg_str)],
@@ -760,7 +731,6 @@ async fn mcp_config_generator_clients_redaction_and_inline_token() {
     );
     assert!(String::from_utf8_lossy(&inline_out.stderr).contains("warning: --inline-token"));
 
-    // `--inline-token` with explicit URL and no token fails clearly.
     let inline_missing = run_pumice_with_env(
         &[
             "mcp",
@@ -814,7 +784,6 @@ async fn workspace_and_mcp_use_named_profile_over_https_and_keep_uds_unchanged()
     .await;
     assert!(add_out.status.success());
 
-    // Mint a scoped agent token via `--profile home`.
     let mint_out = run_pumice_with_env(
         &[
             "--json",
@@ -836,7 +805,6 @@ async fn workspace_and_mcp_use_named_profile_over_https_and_keep_uds_unchanged()
     let minted: Value = serde_json::from_slice(&mint_out.stdout).unwrap();
     let agent_tok = minted["token"].as_str().unwrap().to_owned();
 
-    // `workspace push --profile home` resolves URL, token, and custom CA from profile.
     let local_dir = tmp.path().join("ws_src");
     fs::create_dir_all(local_dir.join("src")).unwrap();
     fs::write(local_dir.join("src/main.rs"), "fn main() {}\n").unwrap();
@@ -863,7 +831,6 @@ async fn workspace_and_mcp_use_named_profile_over_https_and_keep_uds_unchanged()
     let push_val: Value = serde_json::from_slice(&push_out.stdout).unwrap();
     assert_eq!(push_val["branch"], "prof/work");
 
-    // `workspace push` via `PUMICE_PROFILE=home` env var also resolves the profile cleanly.
     let push_env_out = run_pumice_with_env(
         &[
             "--json",
@@ -882,7 +849,6 @@ async fn workspace_and_mcp_use_named_profile_over_https_and_keep_uds_unchanged()
         String::from_utf8_lossy(&push_env_out.stderr)
     );
 
-    // Explicit `--token` overrides profile token and fails with 401 when wrong.
     let push_bad_tok = run_pumice_with_env(
         &[
             "workspace",
@@ -900,7 +866,6 @@ async fn workspace_and_mcp_use_named_profile_over_https_and_keep_uds_unchanged()
     .await;
     assert!(!push_bad_tok.status.success());
 
-    // `workspace pull --profile home` and `workspace merge-back --profile home` succeed over TLS.
     let pull_dir = tmp.path().join("ws_pull");
     fs::create_dir_all(&pull_dir).unwrap();
     let push_base_out = run_pumice_with_env(
@@ -969,7 +934,6 @@ async fn workspace_and_mcp_use_named_profile_over_https_and_keep_uds_unchanged()
         String::from_utf8_lossy(&merge_out.stderr)
     );
 
-    // `pumice mcp --remote-profile home --token <AGENT_TOKEN>` bridges over HTTPS and enforces 7 tools.
     let mut remote_mcp = McpProcess::spawn_with_env(
         &["mcp", "--remote-profile", "home", "--token", &agent_tok],
         &[("PUMICE_CONFIG", cfg_str)],
@@ -1020,9 +984,6 @@ async fn workspace_and_mcp_use_named_profile_over_https_and_keep_uds_unchanged()
     assert_eq!(code, 0);
     assert!(!stderr.contains(&agent_tok));
 
-    // Local UDS `pumice mcp --profile agent` stays 100% local even when `active_profile` exists
-    // AND when `PUMICE_PROFILE=""`, `PUMICE_REMOTE_URL=""`, `PUMICE_CA_CERT=""`,
-    // `PUMICE_AGENT_TOKEN=""` are empty in env!
     let mock = MockServer::start().await;
     let sock = mock.socket_path.to_str().unwrap().to_owned();
     let mut local_mcp = McpProcess::spawn_with_env(
@@ -1048,8 +1009,6 @@ async fn workspace_and_mcp_use_named_profile_over_https_and_keep_uds_unchanged()
     let (local_code, _local_stderr) = local_mcp.finish().await;
     assert_eq!(local_code, 0);
 
-    // Empty env vars (`PUMICE_REMOTE_TOKEN=""`, `PUMICE_CA_CERT=""`) do NOT clobber profile
-    // credentials or CA cert on `token ls` / `mcp config`.
     let tok_ls_empty_env = run_pumice_with_env(
         &["--json", "token", "ls"],
         &[
@@ -1098,7 +1057,6 @@ async fn workspace_and_mcp_use_named_profile_over_https_and_keep_uds_unchanged()
         ]
     );
 
-    // Explicit `--remote-url` placed BEFORE `config` overrides `PUMICE_REMOTE_URL` env var.
     let cli_over_env = run_pumice_with_env(
         &[
             "mcp",
@@ -1123,8 +1081,6 @@ async fn workspace_and_mcp_use_named_profile_over_https_and_keep_uds_unchanged()
         "https://cli-override.example:8443"
     );
 
-    // Explicit empty CLI flags (`--profile ""`, `--remote ""`, `--token ""`, `--ca-cert ""`) fail
-    // instead of silently falling back.
     for bad_args in [
         vec![
             "workspace",
@@ -1163,7 +1119,6 @@ async fn workspace_and_mcp_use_named_profile_over_https_and_keep_uds_unchanged()
         );
     }
 
-    // Corrupted `PUMICE_CONFIG` JSON fails cleanly with a parse error.
     let corrupt_cfg = tmp.path().join("corrupt.json");
     fs::write(&corrupt_cfg, "{not valid json").unwrap();
     let corrupt_out = run_pumice_with_env(

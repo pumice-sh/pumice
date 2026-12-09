@@ -1,5 +1,3 @@
-//! Streaming command execution and persistent interactive PTY session handlers.
-
 use std::collections::HashMap;
 use std::io::{self, IsTerminal, Write};
 use std::os::fd::{AsRawFd, RawFd};
@@ -65,7 +63,6 @@ pub async fn run_exec(ctx: &CommandContext, args: RunArgs) -> Result<ExitCode> {
             biased;
             sig = &mut ctrl_c => {
                 if sig.is_ok() {
-                    // Dropping `stream` cancels the HTTP/2 gRPC stream so `pumiced` sends ExecCancel.
                     drop(stream);
                     if ctx.json {
                         print_ndjson(&RunStreamEventView::cancelled(last_seq.saturating_add(1)))?;
@@ -81,22 +78,10 @@ pub async fn run_exec(ctx: &CommandContext, args: RunArgs) -> Result<ExitCode> {
                         last_seq = ev.seq;
                         match ev.event {
                             Some(run_command_event::Event::Stdout(bytes)) => {
-                                if ctx.json {
-                                    print_ndjson(&RunStreamEventView::stdout(ev.seq, &bytes))?;
-                                } else {
-                                    let mut out = io::stdout().lock();
-                                    out.write_all(&bytes)?;
-                                    out.flush()?;
-                                }
+                                write_stream_chunk(ctx, ev.seq, false, &bytes)?;
                             }
                             Some(run_command_event::Event::Stderr(bytes)) => {
-                                if ctx.json {
-                                    print_ndjson(&RunStreamEventView::stderr(ev.seq, &bytes))?;
-                                } else {
-                                    let mut err = io::stderr().lock();
-                                    err.write_all(&bytes)?;
-                                    err.flush()?;
-                                }
+                                write_stream_chunk(ctx, ev.seq, true, &bytes)?;
                             }
                             Some(run_command_event::Event::Exit(exit)) => {
                                 if ctx.json {
@@ -127,6 +112,37 @@ pub async fn run_exec(ctx: &CommandContext, args: RunArgs) -> Result<ExitCode> {
     }
 }
 
+fn detect_winsize_fd() -> Option<RawFd> {
+    if io::stdin().is_terminal() {
+        Some(io::stdin().as_raw_fd())
+    } else if io::stdout().is_terminal() {
+        Some(io::stdout().as_raw_fd())
+    } else {
+        None
+    }
+}
+
+fn write_stream_chunk(ctx: &CommandContext, seq: u64, is_stderr: bool, bytes: &[u8]) -> Result<()> {
+    if ctx.json {
+        let view = if is_stderr {
+            RunStreamEventView::stderr(seq, bytes)
+        } else {
+            RunStreamEventView::stdout(seq, bytes)
+        };
+        return print_ndjson(&view);
+    }
+    if is_stderr {
+        let mut err = io::stderr().lock();
+        err.write_all(bytes)?;
+        err.flush()?;
+    } else {
+        let mut out = io::stdout().lock();
+        out.write_all(bytes)?;
+        out.flush()?;
+    }
+    Ok(())
+}
+
 async fn run_interactive_exec(ctx: &CommandContext, args: RunArgs) -> Result<ExitCode> {
     if args.cols == Some(0) {
         bail!("--cols must be greater than 0");
@@ -135,15 +151,7 @@ async fn run_interactive_exec(ctx: &CommandContext, args: RunArgs) -> Result<Exi
         bail!("--rows must be greater than 0");
     }
 
-    let stdin_is_tty = io::stdin().is_terminal();
-    let stdout_is_tty = io::stdout().is_terminal();
-    let winsize_fd = if stdin_is_tty {
-        Some(io::stdin().as_raw_fd())
-    } else if stdout_is_tty {
-        Some(io::stdout().as_raw_fd())
-    } else {
-        None
-    };
+    let winsize_fd = detect_winsize_fd();
 
     let detected_winsize = winsize_fd.and_then(query_terminal_winsize);
     let (cols, rows) = if args.tty {
@@ -200,15 +208,7 @@ pub async fn run_attach(ctx: &CommandContext, args: AttachArgs) -> Result<ExitCo
         bail!("--rows must be greater than 0");
     }
 
-    let stdin_is_tty = io::stdin().is_terminal();
-    let stdout_is_tty = io::stdout().is_terminal();
-    let winsize_fd = if stdin_is_tty {
-        Some(io::stdin().as_raw_fd())
-    } else if stdout_is_tty {
-        Some(io::stdout().as_raw_fd())
-    } else {
-        None
-    };
+    let winsize_fd = detect_winsize_fd();
 
     let detected_winsize = winsize_fd.and_then(query_terminal_winsize);
     let cols = args
@@ -298,6 +298,14 @@ pub async fn run_close_session(ctx: &CommandContext, args: CloseSessionArgs) -> 
     Ok(ExitCode::SUCCESS)
 }
 
+/// Field declaration order defines teardown order (`stream` -> `tx` -> `_stdin_pump` -> `_raw_guard`).
+struct InteractiveStreamGuards {
+    stream: tonic::Streaming<pumice_proto::v1::RunCommandEvent>,
+    tx: mpsc::Sender<RunInteractiveRequest>,
+    _stdin_pump: StdinPumpGuard,
+    _raw_guard: Option<RawTerminalGuard>,
+}
+
 async fn drive_interactive_stream(
     ctx: &CommandContext,
     client: &mut pumice_proto::v1::sandbox_service_client::SandboxServiceClient<
@@ -314,8 +322,6 @@ async fn drive_interactive_stream(
         .filter(|p| p.detach_on_disconnect && !p.session_id.is_empty())
         .map(|p| p.session_id.clone());
 
-    // Declaration order guarantees Drop unwinds in reverse: `stream` -> `stdin_pump` ->
-    // `raw_guard`.
     let raw_guard = if tty && stdin_is_tty {
         Some(
             RawTerminalGuard::enter(io::stdin().as_raw_fd())
@@ -341,11 +347,18 @@ async fn drive_interactive_stream(
     let stdin_pump = StdinPumpGuard::spawn(io::stdin().as_raw_fd(), tx.clone())
         .context("failed to start stdin reader")?;
 
-    let mut stream = client
+    let stream = client
         .run_interactive(ReceiverStream::new(rx))
         .await
         .context("RunInteractive RPC failed")?
         .into_inner();
+
+    let mut guards = InteractiveStreamGuards {
+        stream,
+        tx,
+        _stdin_pump: stdin_pump,
+        _raw_guard: raw_guard,
+    };
 
     let mut last_seq: u64 = 0;
     let mut final_exit: Option<CommandExit> = None;
@@ -372,7 +385,7 @@ async fn drive_interactive_stream(
                 if let Some(fd) = winsize_fd
                     && let Some((new_cols, new_rows)) = query_terminal_winsize(fd)
                 {
-                    let _ = tx.try_send(RunInteractiveRequest {
+                    let _ = guards.tx.try_send(RunInteractiveRequest {
                         input: Some(run_interactive_request::Input::Resize(PtyResizeRequest {
                             cols: new_cols,
                             rows: new_rows,
@@ -380,28 +393,16 @@ async fn drive_interactive_stream(
                     });
                 }
             }
-            next_item = stream.next() => {
+            next_item = guards.stream.next() => {
                 match next_item {
                     Some(Ok(ev)) => {
                         last_seq = ev.seq;
                         match ev.event {
                             Some(run_command_event::Event::Stdout(bytes)) => {
-                                if ctx.json {
-                                    print_ndjson(&RunStreamEventView::stdout(ev.seq, &bytes))?;
-                                } else {
-                                    let mut out = io::stdout().lock();
-                                    out.write_all(&bytes)?;
-                                    out.flush()?;
-                                }
+                                write_stream_chunk(ctx, ev.seq, false, &bytes)?;
                             }
                             Some(run_command_event::Event::Stderr(bytes)) => {
-                                if ctx.json {
-                                    print_ndjson(&RunStreamEventView::stderr(ev.seq, &bytes))?;
-                                } else {
-                                    let mut err = io::stderr().lock();
-                                    err.write_all(&bytes)?;
-                                    err.flush()?;
-                                }
+                                write_stream_chunk(ctx, ev.seq, true, &bytes)?;
                             }
                             Some(run_command_event::Event::Exit(exit)) => {
                                 final_exit = Some(exit);
@@ -411,10 +412,6 @@ async fn drive_interactive_stream(
                         }
                     }
                     Some(Err(status)) => {
-                        drop(stream);
-                        drop(tx);
-                        drop(stdin_pump);
-                        drop(raw_guard);
                         return Err(anyhow::anyhow!("RunInteractive stream error: {status}"));
                     }
                     None => break,
@@ -423,11 +420,7 @@ async fn drive_interactive_stream(
         }
     }
 
-    // Explicitly tear down stream -> stdin pump -> raw terminal mode before printing exit notes.
-    drop(stream);
-    drop(tx);
-    drop(stdin_pump);
-    drop(raw_guard);
+    drop(guards);
 
     if cancelled {
         if ctx.json {

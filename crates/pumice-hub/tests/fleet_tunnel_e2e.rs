@@ -3,10 +3,6 @@
     reason = "integration test crate defines top-level #[tokio::test] functions"
 )]
 
-//! End-to-end tests for `pumice-hub` WebSocket NAT reverse tunnel enrollment, auth,
-//! immediate state readiness, scheduling (`DIRECT` rejection / `HYBRID`->`PROXY` clamp),
-//! proxy data-plane forwarding, and disconnect handling.
-
 use std::collections::HashMap;
 use std::fs;
 use std::net::SocketAddr;
@@ -292,7 +288,6 @@ async fn tunnel_enrollment_auth_readiness_scheduling_proxy_and_disconnect() {
             .unwrap();
     });
 
-    // 1. Mismatched `tunnel://<other_id>` enrollment is rejected.
     let (st, bad_enroll) = http_json(
         hub_addr,
         "POST",
@@ -307,7 +302,6 @@ async fn tunnel_enrollment_auth_readiness_scheduling_proxy_and_disconnect() {
     .await;
     assert_eq!(st, 400, "unexpected status: {bad_enroll}");
 
-    // 2. Matching `tunnel://host-nat-1` enrolls as ENROLLING & disconnected.
     let (st, enroll_body) = http_json(
         hub_addr,
         "POST",
@@ -324,11 +318,9 @@ async fn tunnel_enrollment_auth_readiness_scheduling_proxy_and_disconnect() {
     assert_eq!(enroll_body["state"], "ENROLLING");
     assert_eq!(enroll_body["tunnel_connected"], false);
 
-    // 3. Wrong bearer token gets 401 on tunnel upgrade.
     let unauth = connect_ws_tunnel(hub_addr, "host-nat-1", "wrong-secret-token").await;
     assert_eq!(unauth.unwrap_err(), 401);
 
-    // 4. Valid bearer connects RFC 6455 tunnel and drives immediate READY state without `poll_once`.
     let upgraded = connect_ws_tunnel(hub_addr, "host-nat-1", HOST_OP_TOK)
         .await
         .expect("authorized WebSocket tunnel upgrade");
@@ -387,7 +379,6 @@ async fn tunnel_enrollment_auth_readiness_scheduling_proxy_and_disconnect() {
         }
     });
 
-    // Wait briefly for immediate initial poll over tunnel to promote host-nat-1 to READY.
     let mut became_ready = false;
     for _ in 0..40 {
         let (st, list) = http_json(hub_addr, "GET", "/v1/fleet/hosts", Some(ADMIN_TOK), None).await;
@@ -401,7 +392,6 @@ async fn tunnel_enrollment_auth_readiness_scheduling_proxy_and_disconnect() {
     }
     assert!(became_ready, "tunneled host did not reach READY promptly");
 
-    // 5. DIRECT lease skips tunneled host -> 503 no_eligible_host.
     let (st, direct_err) = http_json(
         hub_addr,
         "POST",
@@ -421,7 +411,6 @@ async fn tunnel_enrollment_auth_readiness_scheduling_proxy_and_disconnect() {
     );
     assert_eq!(direct_err["error"]["code"], "no_eligible_host");
 
-    // 6. HYBRID lease clamps to PROXY (direct = null, proxy_url = Some(...)).
     let (st, lease_resp) = http_json(
         hub_addr,
         "POST",
@@ -446,7 +435,6 @@ async fn tunnel_enrollment_auth_readiness_scheduling_proxy_and_disconnect() {
         .to_owned();
     let proxy_url = lease_resp["proxy_url"].as_str().unwrap().to_owned();
 
-    // 7. Reverse-proxy request flows over the WebSocket tunnel and lease cleanup succeeds.
     let (st, run_resp) = http_json(
         hub_addr,
         "POST",
@@ -469,7 +457,6 @@ async fn tunnel_enrollment_auth_readiness_scheduling_proxy_and_disconnect() {
     .await;
     assert_eq!(st, 200, "release={rel}");
 
-    // 8. Closing the tunnel clears `tunnel_connected` and rejects new leases cleanly.
     let _ = mock_stop_tx.send(());
     let _ = mock_task.await;
 

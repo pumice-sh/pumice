@@ -40,9 +40,6 @@ pub enum ProxyBlockReason {
 
 #[derive(Debug)]
 struct LatencyHistogram {
-    // Non-cumulative per-bucket counters plus an overflow counter (> last bound).
-    // Cumulative counts are computed during `snapshot()` so concurrent scrapes never observe
-    // non-monotonic buckets (`bucket[i] > bucket[i+1]`).
     buckets: Vec<(f64, AtomicU64)>,
     overflow: AtomicU64,
     sum_nanos: AtomicU64,

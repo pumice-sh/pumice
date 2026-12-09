@@ -1,5 +1,3 @@
-//! Fleet GitHub OIDC trust policy and hub API token commands (`pumice fleet oidc|token ...`).
-
 use std::fmt;
 use std::process::ExitCode;
 

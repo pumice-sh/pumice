@@ -59,7 +59,6 @@ fn bound_diff_entries_caps_large_lists() {
     assert!(empty.is_empty());
     assert!(empty_trunc);
 
-    // Strict bound: if max_bytes is smaller than a single entry, nothing is emitted.
     let (too_small, small_trunc) = bound_diff_entries(&entries, 10);
     assert!(too_small.is_empty());
     assert!(small_trunc);
@@ -84,7 +83,6 @@ fn bound_drift_entries_enforces_byte_budget() {
 
 #[test]
 fn parse_network_and_workspace_validation_edge_cases() {
-    // Null optional arrays on network config must work cleanly.
     let parsed = parse_network_config(
         &json!({ "network": { "enabled": true, "allowed_hosts": null, "secrets": null } }),
         None,
@@ -95,7 +93,6 @@ fn parse_network_and_workspace_validation_edge_cases() {
     assert!(parsed.allowed_hosts.is_empty());
     assert!(parsed.secrets.is_empty());
 
-    // Duplicate secret placeholder names must be rejected.
     let dup_err = parse_network_config(
         &json!({
             "network": {
@@ -111,7 +108,6 @@ fn parse_network_and_workspace_validation_edge_cases() {
     .unwrap_err();
     assert!(dup_err.to_string().contains("duplicate secret"));
 
-    // Whitespace-only host_env_var or workspace fields must be rejected.
     let ws_secret_err = parse_network_config(
         &json!({
             "network": {
@@ -226,7 +222,6 @@ fn parse_network_tls_mitm_and_disk_config_validation() {
     assert_eq!(disk.mount_path, "/mnt/work");
     assert!(disk.read_only);
 
-    // Contradictions must fail cleanly.
     let _ = parse_network_config(
         &json!({ "network": { "enabled": true, "upstream_tls_mode": "all", "upstream_tls_hosts": ["a.com"] } }),
         None,
@@ -362,7 +357,6 @@ async fn image_mcp_tools_lifecycle_works_without_daemon_socket() {
     std::fs::create_dir_all(&images_dir).unwrap();
     let unused_socket = tmp.path().join("missing.sock");
 
-    // Validation errors: empty/non-string images_dir and unsafe image names.
     let (_tx, rx) = oneshot::channel();
     let _ = dispatch_tool_call(
         &unused_socket,
@@ -414,7 +408,6 @@ async fn image_mcp_tools_lifecycle_works_without_daemon_socket() {
     .await
     .unwrap_err();
 
-    // Empty store returns empty list & zero-op GC.
     let (_tx, rx) = oneshot::channel();
     let empty_ls = dispatch_tool_call(
         &unused_socket,
@@ -440,7 +433,6 @@ async fn image_mcp_tools_lifecycle_works_without_daemon_socket() {
     assert_eq!(empty_gc["removed_blobs"], 0);
     assert_eq!(empty_gc["remaining_images"], 0);
 
-    // Populate two CAS-backed images sharing a 4 KiB blob.
     let cas_dir = crate::image_build::resolve_image_cas_dir(&images_dir);
     let store = pumice_cas::ImageCasStore::open(&cas_dir).unwrap();
     let shared = vec![0xAAu8; 4096];
@@ -569,7 +561,6 @@ fn hot_reload_mcp_schemas_and_validation() {
         assert_eq!(req, required);
     }
 
-    // Valid update-network enable & disable payloads.
     let enable_req = parse_update_sandbox_network_request(&json!({
         "sandbox_id": "sb-1",
         "network": {
@@ -595,7 +586,6 @@ fn hot_reload_mcp_schemas_and_validation() {
     .unwrap();
     assert!(!disable_req.network.as_ref().unwrap().enabled);
 
-    // Reject missing/bad/unknown keys on sandbox_update_network.
     for bad in [
         json!({ "sandbox_id": "sb-1" }),
         json!({ "sandbox_id": "sb-1", "network": null }),
@@ -622,7 +612,6 @@ fn hot_reload_mcp_schemas_and_validation() {
         let _ = parse_update_sandbox_network_request(&bad).unwrap_err();
     }
 
-    // Valid reload-secrets payloads (in-place omitted, empty, and replacement).
     let in_place = parse_reload_secrets_request(&json!({ "sandbox_id": "sb-1" })).unwrap();
     assert!(in_place.secrets.is_empty());
 

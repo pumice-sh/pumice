@@ -16,7 +16,6 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 
-/// Operator token expected by spawned mock `pumiced` hosts.
 pub(super) const MOCK_HOST_OP_TOKEN: &str = "fleet-soak-host-operator-token-0123456789";
 
 #[derive(Clone)]
@@ -31,7 +30,6 @@ struct MockHostState {
     seq: Arc<AtomicUsize>,
 }
 
-/// Live handle to a spawned mock `pumiced` HTTP host.
 pub(super) struct MockHostHandle {
     state: MockHostState,
     addr: SocketAddr,
@@ -39,7 +37,6 @@ pub(super) struct MockHostHandle {
 }
 
 impl MockHostHandle {
-    /// Spawn a mock `pumiced` HTTP server bound on loopback with a prewarmed `C0` baseline.
     pub(super) async fn spawn(node_id: &str, warm_c0_hash: &str) -> anyhow::Result<Self> {
         let state = MockHostState {
             node_id: node_id.to_owned(),

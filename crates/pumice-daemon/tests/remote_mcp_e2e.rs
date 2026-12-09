@@ -3,15 +3,6 @@
     reason = "integration test crate defines top-level #[test] functions"
 )]
 
-//! End-to-end integration tests for Wave 2 Remote Agent Gateway:
-//! - `validate_http_bind` and `HttpGatewayServer::bind_with_options` remote opt-in rules
-//! - Dual-role RBAC (Operator `/v1/**` + `/mcp`, Agent `POST /mcp` only -> `403` elsewhere)
-//! - Scoped Agent token mint, redacted list, revoke, expiry, and static `--http-agent-token`
-//! - Slim Streamable HTTP `POST /mcp` (`initialize`, `notifications/initialized`, `ping`,
-//!   `tools/list` exact 7 tools, `tools/call` + `-32003` scope mismatch enforcement)
-//! - Remote CAS delta sync HTTP endpoints (`/v1/cas/*`) + `merge-back` `allow_high_risk_paths`
-//!   and `security_warnings` / `400` / `409` error mapping.
-
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::net::SocketAddr;
@@ -272,12 +263,9 @@ async fn validate_http_bind_and_server_bind_with_options_enforce_remote_rules() 
     let strong_op = "operator-token-with-at-least-32-chars!!".to_owned();
     assert!(strong_op.len() >= 32);
 
-    // Non-loopback without --http-allow-remote fails even with strong token.
     validate_http_bind(remote, false, Some(&strong_op)).unwrap_err();
-    // Non-loopback with --http-allow-remote but missing or short operator token fails.
     validate_http_bind(remote, true, None).unwrap_err();
     validate_http_bind(remote, true, Some("short-token")).unwrap_err();
-    // Succeeds when both allow_remote and >= 32 char operator token hold.
     validate_http_bind(remote, true, Some(&strong_op)).unwrap();
 
     let tmp = TempDir::new().unwrap();
@@ -302,7 +290,6 @@ async fn validate_http_bind_and_server_bind_with_options_enforce_remote_rules() 
     )
     .await
     .unwrap_err();
-    // Identical operator and static agent token must be rejected.
     HttpGatewayServer::bind_with_options(
         "127.0.0.1:0".parse().unwrap(),
         Arc::clone(&mgr),
@@ -436,12 +423,10 @@ async fn static_agent_token_without_operator_token_still_blocks_unauthenticated_
     )
     .await;
 
-    // Missing Authorization header must fail closed with 401 when static agent token is configured.
     let unauth = send_json(addr, "GET", "/v1/sandboxes", None, None).await;
     assert_eq!(unauth.status, 401);
     assert_eq!(unauth.json()["error"]["code"], "unauthenticated");
 
-    // Agent token still gets 403 on /v1/** and 200 on POST /mcp.
     let forbidden = send_json(addr, "GET", "/v1/sandboxes", Some(&static_agent), None).await;
     assert_eq!(forbidden.status, 403);
 
@@ -477,7 +462,6 @@ async fn dual_role_rbac_and_agent_token_mint_list_revoke_and_expiry() {
     )
     .await;
 
-    // 1. Mint a scoped agent token as Operator.
     let mint_resp = send_json(
         addr,
         "POST",
@@ -499,7 +483,6 @@ async fn dual_role_rbac_and_agent_token_mint_list_revoke_and_expiry() {
     assert_eq!(minted_json["workspace_branch"], "agent/work");
     assert!(minted_json["expires_at_unix_ms"].is_u64());
 
-    // 2. GET /v1/agent-tokens lists redacted metadata only (never exposes raw token).
     let list_resp = send_json(addr, "GET", "/v1/agent-tokens", Some(&op_token), None).await;
     assert_eq!(list_resp.status, 200);
     let list_body = String::from_utf8_lossy(&list_resp.body);
@@ -510,7 +493,6 @@ async fn dual_role_rbac_and_agent_token_mint_list_revoke_and_expiry() {
     assert!(tokens.iter().any(|t| t["token_id"] == minted_id));
     assert!(tokens.iter().all(|t| t.get("token").is_none()));
 
-    // 3. Agent tokens (both minted and static) MUST get 403 Forbidden on ALL non-MCP endpoints.
     for tok in [&minted_raw, &static_agent] {
         for (method, path, body) in [
             ("GET", "/v1/capabilities", None),
@@ -539,11 +521,9 @@ async fn dual_role_rbac_and_agent_token_mint_list_revoke_and_expiry() {
             assert_eq!(r.json()["error"]["code"], "permission_denied");
         }
 
-        // /v1/healthz remains public even if an agent token is sent.
         let hz = send_json(addr, "GET", "/v1/healthz", Some(tok), None).await;
         assert_eq!(hz.status, 200);
 
-        // POST /mcp succeeds for Agent tokens.
         let mcp_ping = send_json(
             addr,
             "POST",
@@ -562,7 +542,6 @@ async fn dual_role_rbac_and_agent_token_mint_list_revoke_and_expiry() {
         assert_eq!(mcp_ping.json()["result"], json!({}));
     }
 
-    // 4. Operator token can access BOTH /v1/** and POST /mcp.
     let op_mcp = send_json(
         addr,
         "POST",
@@ -573,7 +552,6 @@ async fn dual_role_rbac_and_agent_token_mint_list_revoke_and_expiry() {
     .await;
     assert_eq!(op_mcp.status, 200);
 
-    // 5. Revoke minted token -> subsequently rejected with 401.
     let rev = send_json(
         addr,
         "DELETE",
@@ -595,7 +573,6 @@ async fn dual_role_rbac_and_agent_token_mint_list_revoke_and_expiry() {
     .await;
     assert_eq!(after_rev.status, 401);
 
-    // 6. Expired token (ttl_secs = 0) fails with 401 immediately.
     let exp_mint = send_json(
         addr,
         "POST",
@@ -629,12 +606,9 @@ async fn mcp_endpoint_tools_list_scope_enforcement_and_loopback_agent_strictness
     }
 
     let tmp = TempDir::new().unwrap();
-    // Test with operator auth_token = None on loopback: presenting an Agent token MUST still
-    // strictly enforce Agent RBAC and -32003 scope checks!
     let (addr, mgr, shutdown_tx, join) =
         spawn_gateway_with_options(make_test_config(&tmp), None, false, None).await;
 
-    // Seed CAS workspace branches for `workspace_diff`.
     let ws_a = tmp.path().join("ws-base");
     let ws_b = tmp.path().join("ws-agent");
     fs::create_dir_all(&ws_a).unwrap();
@@ -658,7 +632,6 @@ async fn mcp_endpoint_tools_list_scope_enforcement_and_loopback_agent_strictness
         assert_eq!(snap.status, 201);
     }
 
-    // Mock VirtioConsole guest for sandbox `sb-1`.
     let files: Arc<Mutex<HashMap<String, StoredFile>>> = Arc::new(Mutex::new(HashMap::new()));
     let ctrl_sock = tmp.path().join("ctrl-mcp.sock");
     let listener = UnixListener::bind(&ctrl_sock).unwrap();
@@ -829,7 +802,6 @@ async fn mcp_endpoint_tools_list_scope_enforcement_and_loopback_agent_strictness
     mgr.register_managed_sandbox("sb-1".into(), String::new(), None, Some(console))
         .unwrap();
 
-    // Mint an Agent token bound to sandbox `sb-1` and branch `agent/sb-1`.
     let mint = send_json(
         addr,
         "POST",
@@ -844,11 +816,9 @@ async fn mcp_endpoint_tools_list_scope_enforcement_and_loopback_agent_strictness
     assert_eq!(mint.status, 201);
     let agent_tok = mint.json()["token"].as_str().unwrap().to_owned();
 
-    // Even when operator auth_token is None, presenting an Agent token gets 403 on /v1/*.
     let blocked_v1 = send_json(addr, "GET", "/v1/sandboxes", Some(&agent_tok), None).await;
     assert_eq!(blocked_v1.status, 403);
 
-    // 1. initialize for both 2025-03-26 and 2024-11-05 + notifications/initialized -> 202.
     for ver in ["2025-03-26", "2024-11-05"] {
         let init = send_json(
             addr,
@@ -879,7 +849,6 @@ async fn mcp_endpoint_tools_list_scope_enforcement_and_loopback_agent_strictness
     .await;
     assert_eq!(notif.status, 202);
 
-    // 2. tools/list returns strictly the 7 slim tools with zero host_path or policy/merge tools.
     let list = send_json(
         addr,
         "POST",
@@ -935,7 +904,6 @@ async fn mcp_endpoint_tools_list_scope_enforcement_and_loopback_agent_strictness
         assert_eq!(bad_call.json()["error"]["code"], -32601);
     }
 
-    // 3. Scope enforcement (-32003) when calling with wrong sandbox_id or workspace_branch.
     for (tool, args) in [
         (
             "sandbox_exec",
@@ -986,7 +954,6 @@ async fn mcp_endpoint_tools_list_scope_enforcement_and_loopback_agent_strictness
         );
     }
 
-    // 4. Omitting sandbox_id / target_branch defaults to the bound scope and executes end-to-end!
     let exec_res = send_json(
         addr,
         "POST",
@@ -1056,7 +1023,6 @@ async fn mcp_endpoint_tools_list_scope_enforcement_and_loopback_agent_strictness
     assert_eq!(read_out["encoding"], "utf-8");
     assert_eq!(read_out["content"], "mcp-file-content\n");
 
-    // Binary file read returns base64 encoding; max_bytes exceeded returns tool error (`isError: true`).
     files.lock().await.insert(
         "/workspace/bin.dat".to_owned(),
         StoredFile {
@@ -1112,7 +1078,6 @@ async fn mcp_endpoint_tools_list_scope_enforcement_and_loopback_agent_strictness
     assert_eq!(too_big_read.status, 200);
     assert_eq!(too_big_read.json()["result"]["isError"], true);
 
-    // Unknown argument `host_path` must be rejected (-32602), never silently ignored.
     let extra_arg = send_json(
         addr,
         "POST",
@@ -1132,7 +1097,6 @@ async fn mcp_endpoint_tools_list_scope_enforcement_and_loopback_agent_strictness
     assert_eq!(extra_arg.status, 200);
     assert_eq!(extra_arg.json()["error"]["code"], -32602);
 
-    // Scope mismatch takes precedence even if base_branch is empty.
     let diff_scope_first = send_json(
         addr,
         "POST",
@@ -1152,8 +1116,6 @@ async fn mcp_endpoint_tools_list_scope_enforcement_and_loopback_agent_strictness
     assert_eq!(diff_scope_first.status, 200);
     assert_eq!(diff_scope_first.json()["error"]["code"], -32003);
 
-    // JSON-RPC protocol edge cases: `"id": null` is a request (200), invalid `id` -> 400 -32600,
-    // malformed JSON -> 400 -32700, batch array -> 400 -32600.
     let null_id_req = send_json(
         addr,
         "POST",
@@ -1240,7 +1202,6 @@ async fn remote_cas_sync_http_roundtrip_and_merge_back_security_guards() {
         spawn_gateway_with_options(make_test_config(&tmp), Some(op_token.clone()), false, None)
             .await;
 
-    // Isolated client CAS store & local workspace (zero shared host_path with daemon!).
     let client_cas = WorkspaceStore::open(tmp.path().join("client_cas")).unwrap();
     let client_ws = tmp.path().join("client_ws");
     fs::create_dir_all(client_ws.join("src")).unwrap();
@@ -1252,7 +1213,6 @@ async fn remote_cas_sync_http_roundtrip_and_merge_back_security_guards() {
     fs::write(client_ws.join("keep.txt"), "unchanged\n").unwrap();
     fs::write(client_ws.join("old.txt"), "delete me\n").unwrap();
 
-    // 1. Scan v1 locally and upload missing blobs over HTTP.
     let ingest = IngestOptions::for_host_git_worktree();
     let (manifest_v1, paths_v1) = client_cas
         .scan_directory_manifest(&client_ws, &ingest)
@@ -1271,7 +1231,6 @@ async fn remote_cas_sync_http_roundtrip_and_merge_back_security_guards() {
     let missing_list_v1 = missing_v1.json()["missing"].as_array().unwrap().clone();
     assert_eq!(missing_list_v1.len(), paths_v1.len());
 
-    // Tampered blob upload MUST fail with 400.
     let first_hex = missing_list_v1[0].as_str().unwrap();
     let tampered = send_raw_http(
         addr,
@@ -1284,7 +1243,6 @@ async fn remote_cas_sync_http_roundtrip_and_merge_back_security_guards() {
     .await;
     assert_eq!(tampered.status, 400);
 
-    // Upload valid blobs and verify GET /v1/cas/blobs/{digest}.
     for d in paths_v1.keys() {
         let raw = fs::read(&paths_v1[d]).unwrap();
         let put = send_raw_http(
@@ -1323,7 +1281,6 @@ async fn remote_cas_sync_http_roundtrip_and_merge_back_security_guards() {
     .await;
     assert_eq!(get_missing.status, 404);
 
-    // Commit v1 remotely.
     let commit_v1 = send_json(
         addr,
         "POST",
@@ -1342,7 +1299,6 @@ async fn remote_cas_sync_http_roundtrip_and_merge_back_security_guards() {
     let v1_commit_id = commit_v1_json["commit_id"].as_str().unwrap().to_owned();
     let v1_tree_hex = commit_v1_json["tree_id"].as_str().unwrap().to_owned();
 
-    // Seed local client CAS with v1 so client can apply delta export from remote later.
     client_cas
         .commit_directory(
             &BranchName::parse("local/base").unwrap(),
@@ -1353,7 +1309,6 @@ async fn remote_cas_sync_http_roundtrip_and_merge_back_security_guards() {
         .unwrap();
     let local_base_tree = Digest::from_hex(&v1_tree_hex).unwrap();
 
-    // 2. Simulate remote agent edit committed on `remote/agent` (1 modified, 1 added, 1 deleted).
     let mut entries_v2 = manifest_v1.clone();
     let mod_bytes = b"fn main() { println!(\"v2\"); }\n";
     let add_bytes = b"pub fn extra() {}\n";
@@ -1402,7 +1357,6 @@ async fn remote_cas_sync_http_roundtrip_and_merge_back_security_guards() {
     .await;
     assert_eq!(commit_v2.status, 201);
 
-    // 3. Export delta from `base_commit` -> `remote/agent` and apply it locally on client!
     let delta_resp = send_json(
         addr,
         "POST",
@@ -1459,13 +1413,11 @@ async fn remote_cas_sync_http_roundtrip_and_merge_back_security_guards() {
     );
     assert!(!client_ws.join("old.txt").exists());
 
-    // 4. Test POST /v1/workspaces/merge-back high-risk path warnings, 409 block, and .git 400 block.
     let merge_host = tmp.path().join("merge_host");
     client_cas
         .checkout_tree(local_base_tree, &merge_host, &CheckoutOptions::default())
         .unwrap();
 
-    // Commit a branch touching `.vscode/tasks.json` on daemon CAS.
     let risky_payload = b"{\"version\":\"2.0.0\"}\n";
     let risky_digest = Digest::from_bytes(risky_payload);
     assert_eq!(
@@ -1507,7 +1459,6 @@ async fn remote_cas_sync_http_roundtrip_and_merge_back_security_guards() {
         201
     );
 
-    // Dry-run returns security_warnings without blocking.
     let dry_risky = send_json(
         addr,
         "POST",
@@ -1530,7 +1481,6 @@ async fn remote_cas_sync_http_roundtrip_and_merge_back_security_guards() {
             .any(|w| w["path"] == ".vscode/tasks.json")
     );
 
-    // Non-dry-run with default allow_high_risk_paths=false MUST return 409 Conflict!
     let blocked_risky = send_json(
         addr,
         "POST",
@@ -1551,7 +1501,6 @@ async fn remote_cas_sync_http_roundtrip_and_merge_back_security_guards() {
     );
     assert!(!merge_host.join(".vscode/tasks.json").exists());
 
-    // Explicit allow_high_risk_paths=true succeeds and returns security_warnings.
     let allowed_risky = send_json(
         addr,
         "POST",
@@ -1577,7 +1526,6 @@ async fn remote_cas_sync_http_roundtrip_and_merge_back_security_guards() {
     );
     assert!(merge_host.join(".vscode/tasks.json").exists());
 
-    // Export delta also supports `base_branch`.
     let delta_by_branch = send_json(
         addr,
         "POST",
@@ -1595,11 +1543,8 @@ async fn remote_cas_sync_http_roundtrip_and_merge_back_security_guards() {
         delta_json["target_tree"]
     );
 
-    // Verify SHA-256 helper sanity check (unused import guard).
     assert_eq!(Sha256::digest(b"").len(), 32);
 
-    // 5. Commit a tree containing `.git/hooks/pre-commit` directly on the daemon CAS store and
-    //    verify `POST /v1/workspaces/merge-back` rejects it with 400 `unsafe_merge_path`.
     let git_ws = tmp.path().join("git_ws");
     fs::create_dir_all(git_ws.join(".git/hooks")).unwrap();
     fs::write(git_ws.join("src_ok.txt"), "ok\n").unwrap();
@@ -1638,8 +1583,6 @@ async fn remote_cas_sync_http_roundtrip_and_merge_back_security_guards() {
     assert_eq!(git_blocked.status, 400);
     assert_eq!(git_blocked.json()["error"]["code"], "unsafe_merge_path");
 
-    // 6. Verify PUT /v1/cas/blobs/{digest} enforces 64 MiB limit (413), and POST /v1/cas/commits
-    //    returns 400 on forged file size, 404 on missing blob, and 400 on symlink escape.
     {
         let mut stream = TcpStream::connect(addr).await.unwrap();
         let req = format!(
@@ -1723,7 +1666,6 @@ async fn remote_cas_sync_http_roundtrip_and_merge_back_security_guards() {
     .await;
     assert_eq!(escape_commit.status, 400);
 
-    // 7. Verify OpenAPI spec advertises all new Wave 2 paths and merge-back security fields.
     let spec = send_json(addr, "GET", "/openapi.json", Some(&op_token), None)
         .await
         .json();
@@ -1860,7 +1802,6 @@ async fn live_kvm_e2e_remote_mcp_exec_file_checkpoint_fork_rollback_and_diff() {
     let spawned = DaemonServer::spawn_with_shutdown(DaemonConfig::from_cli(cli)).unwrap();
     let mgr = Arc::clone(&spawned.manager);
 
-    // Seed two CAS workspace branches (`base` and `agent/live-kvm`) with a same-byte-length edit.
     let ws_base = tmp.path().join("ws-base");
     let ws_agent = tmp.path().join("ws-agent");
     fs::create_dir_all(&ws_base).unwrap();
@@ -1901,7 +1842,6 @@ async fn live_kvm_e2e_remote_mcp_exec_file_checkpoint_fork_rollback_and_diff() {
             .unwrap();
     });
 
-    // 1. Operator boots a warm-forked KVM sandbox (so it has a parent checkpoint for in-place rollback).
     let created = send_json(
         addr,
         "POST",
@@ -1927,7 +1867,6 @@ async fn live_kvm_e2e_remote_mcp_exec_file_checkpoint_fork_rollback_and_diff() {
     let initial_epoch = sb_json["sandbox"]["epoch_id"].as_u64().unwrap();
     assert_eq!(sb_json["sandbox"]["state"], "READY");
 
-    // 2. Operator mints a sandbox- & branch-scoped Agent token.
     let mint = send_json(
         addr,
         "POST",
@@ -1942,7 +1881,6 @@ async fn live_kvm_e2e_remote_mcp_exec_file_checkpoint_fork_rollback_and_diff() {
     assert_eq!(mint.status, 201);
     let agent_tok = mint.json()["token"].as_str().unwrap().to_owned();
 
-    // 3. Agent initializes MCP and runs write -> read -> exec -> checkpoint -> mutate -> rollback -> fork.
     let init = send_json(
         addr,
         "POST",
@@ -2018,7 +1956,6 @@ async fn live_kvm_e2e_remote_mcp_exec_file_checkpoint_fork_rollback_and_diff() {
     assert!(!cp_err, "sandbox_checkpoint failed: {cp_out}");
     let cp_id = cp_out["checkpoint"]["id"].as_str().unwrap().to_owned();
 
-    // Mutate file after checkpoint, verify mutation is present, then roll back in-place.
     let (mut_err, mut_out) = parse_mcp_tool_text(
         &call_mcp_tool(
             addr,
@@ -2037,7 +1974,6 @@ async fn live_kvm_e2e_remote_mcp_exec_file_checkpoint_fork_rollback_and_diff() {
     assert!(!rb_err, "sandbox_rollback failed: {rb_out}");
     assert!(rb_out["epoch_id"].as_u64().unwrap() > initial_epoch);
 
-    // After rollback to C0 baseline, the post-boot file and its mutation must be gone.
     let (rb_read_err, _) = parse_mcp_tool_text(
         &call_mcp_tool(
             addr,
@@ -2071,7 +2007,6 @@ async fn live_kvm_e2e_remote_mcp_exec_file_checkpoint_fork_rollback_and_diff() {
             .contains("reverted-clean")
     );
 
-    // 4. Agent forks a new sandbox from `cp_id`; scoped Agent token gets `-32003` accessing it!
     let (fork_err, fork_out) = parse_mcp_tool_text(
         &call_mcp_tool(
             addr,
@@ -2100,7 +2035,6 @@ async fn live_kvm_e2e_remote_mcp_exec_file_checkpoint_fork_rollback_and_diff() {
         "expected -32003 scope mismatch for forked sandbox, got {denied_fork_access}"
     );
 
-    // Operator verifies the forked sandbox restored the checkpointed pre-mutation file content.
     let op_run_forked = send_json(
         addr,
         "POST",
@@ -2112,7 +2046,6 @@ async fn live_kvm_e2e_remote_mcp_exec_file_checkpoint_fork_rollback_and_diff() {
     assert_eq!(op_run_forked.status, 200);
     assert_eq!(op_run_forked.json()["stdout"], "before-checkpoint\n");
 
-    // 5. Agent calls `workspace_diff` via `/mcp` and verifies `old_digest` / `new_digest` on same-len edit.
     let (diff_err, diff_out) = parse_mcp_tool_text(
         &call_mcp_tool(
             addr,
@@ -2132,7 +2065,6 @@ async fn live_kvm_e2e_remote_mcp_exec_file_checkpoint_fork_rollback_and_diff() {
     assert_eq!(entry["new_digest"].as_str().unwrap().len(), 64);
     assert_ne!(entry["old_digest"], entry["new_digest"]);
 
-    // Clean up sandboxes and servers.
     for id in [&forked_id, &sb_id] {
         let del = send_json(
             addr,

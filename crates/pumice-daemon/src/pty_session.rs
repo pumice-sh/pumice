@@ -53,11 +53,6 @@ pub enum AttachOutcome {
     Terminated(String),
 }
 
-/// Validate a named PTY session ID (`1..=64` ASCII `[A-Za-z0-9._-]`, not `.` or `..`).
-///
-/// # Errors
-/// Returns [`SandboxError::InvalidArgument`] if `id` is empty, too long, or contains unsafe
-/// characters.
 pub(crate) fn validate_pty_session_id(id: &str) -> Result<(), SandboxError> {
     if id.is_empty() {
         return Err(SandboxError::InvalidArgument(
@@ -685,7 +680,6 @@ mod tests {
 
         assert!(ring.snapshot_tail(0).is_empty());
 
-        // Oversized single chunk retains only its trailing capacity bytes.
         ring.push(PtyStreamKind::Stdout, b"0123456789XYZ");
         assert_eq!(ring.len(), 10);
         let big = ring.snapshot_tail(10);
@@ -718,8 +712,6 @@ mod tests {
             };
             assert_eq!(start.header.msg_type, MsgType::ExecStart);
 
-            // Emit ExecExit without EOFs first (starts 100ms drain window), then immediately emit
-            // ErrorCode::NotFound as would happen from a racing PtyResize after child exit.
             let exit_frame = Frame::new(
                 MsgType::ExecExit,
                 FLAG_NONE,

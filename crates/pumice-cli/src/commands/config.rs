@@ -193,7 +193,6 @@ pub fn execute_init(ctx: &CommandContext, args: InitArgs) -> Result<ExitCode> {
     let template = args.template.unwrap_or_else(|| detect_template(detect_dir));
     let rendered = render_template(template);
 
-    // Sanity-check template against the parser before writing.
     let _ = ProjectConfig::parse_str(rendered)?;
 
     if fs::symlink_metadata(&output_path).is_ok() && !args.force {
@@ -393,7 +392,6 @@ mod tests {
         .unwrap();
         assert_eq!(code, ExitCode::SUCCESS);
 
-        // Refuses overwrite without `--force`.
         let _ = execute_init(
             &ctx,
             InitArgs {
@@ -404,7 +402,6 @@ mod tests {
         )
         .unwrap_err();
 
-        // Overwrites cleanly with `--force` and passes `config validate` + `config show`.
         let overwrite_code = execute_init(
             &ctx,
             InitArgs {

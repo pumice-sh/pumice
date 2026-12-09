@@ -23,7 +23,6 @@ pub fn open_pty(cols: u16, rows: u16) -> Result<PtyPair, String> {
     set_nonblock_cloexec(master.as_raw_fd())
         .map_err(|e| format!("failed to set PTY master nonblock/cloexec: {e}"))?;
 
-    // Unlock the slave PTY before querying its index (`TIOCSPTLCK` with 0).
     let unlock: libc::c_int = 0;
     // SAFETY: `master` is a valid ptmx fd and `unlock` is a valid stack `c_int`.
     if unsafe { libc::ioctl(master.as_raw_fd(), libc::TIOCSPTLCK as _, &raw const unlock) } != 0 {
@@ -134,7 +133,6 @@ fn open_ptmx() -> Result<OwnedFd, String> {
     }
 
     let first_err = io::Error::last_os_error();
-    // Fallback to `posix_openpt` when `/dev/ptmx` is absent.
     // SAFETY: valid POSIX flags for `posix_openpt`.
     let pt = unsafe { libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY) };
     if pt < 0 {
@@ -162,7 +160,6 @@ mod tests {
         set_winsize(pair.master.as_raw_fd(), 132, 48).unwrap();
         assert_eq!(get_winsize(pair.slave.as_raw_fd()).unwrap(), (132, 48));
 
-        // Verify bidirectional data path through master <-> slave.
         let mut master = std::fs::File::from(pair.master);
         let mut slave = std::fs::File::from(pair.slave);
         master.write_all(b"ping\n").unwrap();

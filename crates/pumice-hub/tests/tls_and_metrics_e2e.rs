@@ -3,10 +3,6 @@
     reason = "integration test crate defines top-level #[tokio::test] functions"
 )]
 
-//! End-to-end tests for native `pumice-hub` TLS/WSS, optional mTLS client cert
-//! enforcement, admin `/v1/fleet/metrics`, loopback Prometheus `/metrics`, and
-//! `artifact_store_configured` visibility.
-
 use std::collections::HashMap;
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -347,7 +343,6 @@ async fn https_wss_tunnel_metrics_and_admin_auth() {
 
     let tls = build_tls_connector(&pki.ca_pem, None);
 
-    // Non-admin token must get 403 on `/v1/fleet/metrics`.
     let (st, dev_tok_resp) = https_json(
         hub_addr,
         &tls,
@@ -371,7 +366,6 @@ async fn https_wss_tunnel_metrics_and_admin_auth() {
     .unwrap();
     assert_eq!(st, 403);
 
-    // Enroll tunneled host and connect WSS reverse tunnel over TLS.
     let (st, enroll) = https_json(
         hub_addr,
         &tls,
@@ -422,7 +416,6 @@ async fn https_wss_tunnel_metrics_and_admin_auth() {
         }
     });
 
-    // Wait for initial WSS poll to populate READY + artifact_store_configured=true.
     let mut ready = false;
     for _ in 0..40 {
         let (st, list) = https_json(
@@ -450,7 +443,6 @@ async fn https_wss_tunnel_metrics_and_admin_auth() {
         "WSS host failed to report READY + artifact_store_configured"
     );
 
-    // Exercise no_host (DIRECT) and ok + release (PROXY) lease counters.
     let (st, _) = https_json(
         hub_addr,
         &tls,
@@ -495,7 +487,6 @@ async fn https_wss_tunnel_metrics_and_admin_auth() {
     .await;
     assert_eq!(st, 200);
 
-    // Verify both authenticated HTTPS `/v1/fleet/metrics` and loopback `/metrics`.
     let (admin_m_st, admin_metrics) = https_text(
         hub_addr,
         &tls,

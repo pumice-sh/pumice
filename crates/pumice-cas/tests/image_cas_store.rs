@@ -18,7 +18,6 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let store = ImageCasStore::open(tmp.path().join("image-cas")).unwrap();
 
-        // Shared 8 KiB base library + unique layers across alpine, python, and node images.
         let shared_chunk_1 = vec![0xA1u8; IMAGE_CHUNK_SIZE];
         let shared_chunk_2 = vec![0xB2u8; IMAGE_CHUNK_SIZE];
         let mut shared_lib = shared_chunk_1.clone();
@@ -131,7 +130,6 @@ mod tests {
         assert_eq!(stats.total_stored_bytes, 8192 + 700 + 2048 + 1500);
         assert_eq!(stats.dedup_bytes_saved, 8192 * 2);
 
-        // Idempotent re-import of `python` must keep refcounts unchanged.
         let python_reimport = store
             .register_rootfs_tree(&ImageTreeInput {
                 name: "python".to_owned(),
@@ -157,7 +155,6 @@ mod tests {
         assert_eq!(store.refcount(d1).unwrap(), 3);
         assert_eq!(store.read_blob(d1).unwrap(), shared_chunk_1);
 
-        // Overwriting `python` with updated binary releases old `python_only` blob to GC.
         let python_v2 = vec![0x29u8; 900];
         let _ = store
             .register_rootfs_tree(&ImageTreeInput {
@@ -181,17 +178,15 @@ mod tests {
         assert_eq!(store.refcount(Digest::from_bytes(&python_only)).unwrap(), 0);
         assert_eq!(store.refcount(Digest::from_bytes(&python_v2)).unwrap(), 1);
 
-        // Remove alpine; shared blobs stay at refcount 2.
         store.remove_image("alpine").unwrap();
         assert_eq!(store.refcount(d1).unwrap(), 2);
 
         let gc1 = store.gc().unwrap();
-        assert_eq!(gc1.removed_blobs, 2); // alpine_only + old python_only
+        assert_eq!(gc1.removed_blobs, 2);
         assert_eq!(gc1.reclaimed_bytes, 700 + 2048);
         assert_eq!(gc1.remaining_images, 2);
         assert_eq!(gc1.remaining_blobs, 4);
 
-        // Remove node; shared blobs stay at refcount 1 for python.
         store.remove_image("node").unwrap();
         let gc2 = store.gc().unwrap();
         assert_eq!(gc2.removed_blobs, 1);
@@ -200,7 +195,6 @@ mod tests {
         assert_eq!(gc2.remaining_blobs, 3);
         assert!(store.has_blob(d1));
 
-        // Remove python; all remaining blobs are reclaimed.
         store.remove_image("python").unwrap();
         let gc3 = store.gc().unwrap();
         assert_eq!(gc3.removed_blobs, 3);
@@ -238,7 +232,6 @@ mod tests {
             .unwrap();
         assert!(matches!(link_entry.kind, ImageEntryKind::Symlink { .. }));
 
-        // Reject FIFOs in rootfs directory walks.
         let fifo_path = rootfs.join("etc/pipe");
         let c_path = std::ffi::CString::new(fifo_path.to_str().unwrap()).unwrap();
         // SAFETY: `c_path` is a valid NUL-terminated path string.
@@ -389,8 +382,6 @@ mod tests {
             })
             .unwrap();
 
-        // Remove `img-a` so `blob_a` is unreferenced, and also delete `blob_b` from disk so
-        // `total_blobs == 1` while `referenced_blobs == 1` (must still report 1 unreferenced).
         store.remove_image("img-a").unwrap();
         let hex_b = digest_b.to_hex();
         fs::remove_file(cas_dir.join("blobs").join(&hex_b[..2]).join(&hex_b[2..])).unwrap();
@@ -398,7 +389,6 @@ mod tests {
         let st = store.stats().unwrap();
         assert_eq!(st.unreferenced_blobs, 1);
 
-        // Truncating an existing blob on disk is healed when re-registering `img-b`.
         let hex_a = digest_a.to_hex();
         let path_a = cas_dir.join("blobs").join(&hex_a[..2]).join(&hex_a[2..]);
         fs::write(&path_a, b"short").unwrap();
@@ -416,7 +406,6 @@ mod tests {
             .unwrap();
         assert_eq!(store.read_blob(digest_a).unwrap(), blob_a);
 
-        // Symlink placed at a blob path must be rejected rather than silently accepted.
         let evil_target = tmp.path().join("evil-target");
         fs::write(&evil_target, b"evil").unwrap();
         let blob_c = b"gamma-chunk-payload".to_vec();
@@ -438,7 +427,6 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, CasError::UnsafePath(_)));
 
-        // Remove all images and run GC: empty shard directories under `blobs/` are pruned.
         fs::remove_file(&path_c).unwrap();
         store.remove_image("img-a").unwrap();
         store.remove_image("img-b").unwrap();

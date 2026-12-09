@@ -1,9 +1,3 @@
-//! Async HTTP/1.1 forward proxy and HTTPS `CONNECT` tunneling server.
-//!
-//! Supports both TCP (`127.0.0.1:<port>`) and Unix domain socket listeners, per-sandbox dynamic
-//! policy/vault lookup via [`SandboxRegistry`], DNS-rebinding-safe pinned IP connections,
-//! anti-smuggling `Host` validation, in-flight secret injection, and upstream response scrubbing.
-
 mod connect;
 mod http_forward;
 mod http_parse;
@@ -166,7 +160,6 @@ impl ProxyServer {
         let path = socket_path.as_ref().to_path_buf();
         let listener = UnixListener::bind(&path)?;
 
-        // Enforce owner-only permissions (0600) matching `pumiced` least-privilege conventions.
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;

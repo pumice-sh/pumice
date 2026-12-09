@@ -1,5 +1,3 @@
-//! `systemd --user` unit rendering, escaping, validation, and `systemctl` helpers.
-
 use std::env;
 use std::fmt::Write as _;
 use std::fs;
@@ -17,7 +15,6 @@ use super::RootfsFsMode;
 /// Installed `systemd --user` unit filename.
 pub const SYSTEMD_UNIT_NAME: &str = "pumiced.service";
 
-/// Environment variable consumed by `pumiced` for strict persistent-disk checkpointing.
 pub(super) const ENV_STRICT_DISK_CHECKPOINT: &str = "PUMICE_STRICT_DISK_CHECKPOINT";
 
 #[derive(Debug, Clone)]
@@ -171,7 +168,6 @@ const fn is_safe_systemd_bare_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | ':' | '=' | ',')
 }
 
-/// Escape the executable path (first token) for a systemd `ExecStart=` command line.
 pub(super) fn escape_systemd_exec_path(path: &str, label: &str) -> Result<String> {
     validate_systemd_str(path, label)?;
     if !path.starts_with('/') {
@@ -210,7 +206,6 @@ fn push_systemd_quoted_body(buf: &mut String, text: &str, escape_dollar: bool) {
     }
 }
 
-/// Escape an argument for a systemd `ExecStart=` command line.
 pub(super) fn escape_systemd_exec_arg(arg: &str, label: &str) -> Result<String> {
     validate_systemd_str(arg, label)?;
     if arg.chars().all(is_safe_systemd_bare_char) {
@@ -223,7 +218,6 @@ pub(super) fn escape_systemd_exec_arg(arg: &str, label: &str) -> Result<String> 
     Ok(quoted)
 }
 
-/// Escape a `KEY=VALUE` assignment for a systemd `Environment=` directive.
 pub(super) fn escape_systemd_env_assignment(key: &str, value: &str) -> Result<String> {
     validate_systemd_str(key, "environment variable name")?;
     if !key.chars().enumerate().all(|(idx, c)| {

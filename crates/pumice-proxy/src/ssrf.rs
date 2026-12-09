@@ -1,10 +1,3 @@
-//! SSRF and private/non-global IP classification guards.
-//!
-//! Blocks loopback, RFC 1918 private networks, cloud metadata endpoints (IPv4 and IPv6),
-//! link-local, CGNAT, multicast, unspecified, broadcast, documentation/reserved ranges, and
-//! IPv4-embedded IPv6 encodings (IPv4-mapped `::ffff:0:0/96`, IPv4-compatible `::/96`,
-//! NAT64 `64:ff9b::/96`, and 6to4 `2002::/16`).
-
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
@@ -48,7 +41,6 @@ impl fmt::Display for ForbiddenIpReason {
     }
 }
 
-/// Canonicalize an [`IpAddr`], unwrapping IPv4-mapped IPv6 (`::ffff:a.b.c.d`) into its IPv4 form.
 #[must_use]
 pub(crate) fn canonicalize_ip(ip: IpAddr) -> IpAddr {
     match ip {
@@ -60,7 +52,6 @@ pub(crate) fn canonicalize_ip(ip: IpAddr) -> IpAddr {
     }
 }
 
-/// Return `true` if `ip` is a loopback address (`127.0.0.0/8`, `::1`, or `::ffff:127.0.0.0/104`).
 #[must_use]
 pub(crate) fn is_loopback_canonical(ip: IpAddr) -> bool {
     match canonicalize_ip(ip) {
@@ -75,9 +66,6 @@ fn is_ipv4_cloud_metadata(v4: Ipv4Addr) -> bool {
         || v4 == Ipv4Addr::new(100, 100, 100, 200)
 }
 
-/// Extract an embedded IPv4 address from IPv4-mapped (`::ffff:0:0/96`), IPv4-compatible (`::/96`,
-/// excluding `::` and `::1`), IPv4-translated (`::ffff:0:0:0/96`), NAT64 well-known
-/// (`64:ff9b::/96`), or 6to4 (`2002::/16`) IPv6 representations.
 fn extract_embedded_ipv4(ip: Ipv6Addr) -> Option<Ipv4Addr> {
     if let Some(v4) = ip.to_ipv4_mapped() {
         return Some(v4);
@@ -101,9 +89,6 @@ fn extract_embedded_ipv4(ip: Ipv6Addr) -> Option<Ipv4Addr> {
     None
 }
 
-/// Return `true` if `ip` is a known cloud instance metadata endpoint (`169.254.169.254`,
-/// `169.254.170.2`, `100.100.100.200`, AWS IPv6 IMDS `fd00:ec2::254`, or an IPv4-embedded IPv6
-/// representation of any of those endpoints such as `::ffff:`, NAT64, or 6to4).
 #[must_use]
 pub(crate) fn is_cloud_metadata_ip(ip: IpAddr) -> bool {
     match canonicalize_ip(ip) {
@@ -130,37 +115,27 @@ pub fn classify_forbidden_ip(ip: IpAddr) -> Option<ForbiddenIpReason> {
 fn classify_v4(ip: Ipv4Addr) -> Option<ForbiddenIpReason> {
     let [a, b, c, _d] = ip.octets();
 
-    // 0.0.0.0/8 ("this host on this network", RFC 1122)
     if a == 0 {
         return Some(ForbiddenIpReason::Unspecified);
     }
-    // 127.0.0.0/8 loopback
     if a == 127 {
         return Some(ForbiddenIpReason::Loopback);
     }
-    // 169.254.0.0/16 link-local & cloud IMDS (169.254.169.254)
     if a == 169 && b == 254 {
         return Some(ForbiddenIpReason::LinkLocalOrMetadata);
     }
-    // 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 (RFC 1918)
     if a == 10 || (a == 172 && (16..=31).contains(&b)) || (a == 192 && b == 168) {
         return Some(ForbiddenIpReason::PrivateNetwork);
     }
-    // 100.64.0.0/10 shared address space / CGNAT (RFC 6598; includes Alibaba IMDS 100.100.100.200)
     if a == 100 && (64..=127).contains(&b) {
         return Some(ForbiddenIpReason::SharedCgnat);
     }
-    // 255.255.255.255 limited broadcast
     if ip.is_broadcast() {
         return Some(ForbiddenIpReason::Broadcast);
     }
-    // 224.0.0.0/4 multicast
     if ip.is_multicast() {
         return Some(ForbiddenIpReason::Multicast);
     }
-    // IETF protocol assignments (192.0.0.0/24), TEST-NET-1 (192.0.2.0/24),
-    // benchmarking (198.18.0.0/15), TEST-NET-2 (198.51.100.0/24),
-    // TEST-NET-3 (203.0.113.0/24), reserved/future use (240.0.0.0/4).
     if (a == 192 && b == 0 && (c == 0 || c == 2))
         || (a == 198 && (b == 18 || b == 19))
         || (a == 198 && b == 51 && c == 100)
@@ -184,42 +159,35 @@ fn classify_v6(ip: Ipv6Addr) -> Option<ForbiddenIpReason> {
         return Some(ForbiddenIpReason::Multicast);
     }
 
-    // AWS IPv6 IMDS (fd00:ec2::254) classified explicitly as metadata before ULA.
     if is_cloud_metadata_ip(IpAddr::V6(ip)) {
         return Some(ForbiddenIpReason::LinkLocalOrMetadata);
     }
 
-    // IPv4-mapped IPv6 (::ffff:0:0/96): inspect embedded IPv4.
     if let Some(v4) = ip.to_ipv4_mapped() {
         return classify_v4(v4);
     }
 
     let seg = ip.segments();
 
-    // Deprecated IPv4-compatible IPv6 (::/96, excluding :: and ::1 handled above).
     if seg[0..6] == [0, 0, 0, 0, 0, 0] {
         let embedded = Ipv4Addr::from(((u32::from(seg[6])) << 16) | u32::from(seg[7]));
         return classify_v4(embedded).or(Some(ForbiddenIpReason::ReservedOrDocumentation));
     }
 
-    // IPv4-translated (::ffff:0:0:0/96, RFC 2765).
     if seg[0..6] == [0, 0, 0, 0, 0xffff, 0] {
         let embedded = Ipv4Addr::from(((u32::from(seg[6])) << 16) | u32::from(seg[7]));
         return classify_v4(embedded).or(Some(ForbiddenIpReason::ReservedOrDocumentation));
     }
 
-    // NAT64 well-known prefix (64:ff9b::/96, RFC 6052): inspect embedded IPv4.
     if seg[0..6] == [0x0064, 0xff9b, 0, 0, 0, 0] {
         let embedded = Ipv4Addr::from(((u32::from(seg[6])) << 16) | u32::from(seg[7]));
         return classify_v4(embedded);
     }
 
-    // NAT64 local-use prefix (64:ff9b:1::/48, RFC 8215).
     if seg[0] == 0x0064 && seg[1] == 0xff9b && seg[2] == 0x0001 {
         return Some(ForbiddenIpReason::ReservedOrDocumentation);
     }
 
-    // 6to4 prefix (2002::/16, RFC 3056): inspect embedded IPv4 in segments 1..=2.
     if seg[0] == 0x2002 {
         let embedded = Ipv4Addr::from(((u32::from(seg[1])) << 16) | u32::from(seg[2]));
         if let Some(reason) = classify_v4(embedded) {
@@ -227,27 +195,22 @@ fn classify_v6(ip: Ipv6Addr) -> Option<ForbiddenIpReason> {
         }
     }
 
-    // Link-local unicast (fe80::/10) and deprecated site-local (fec0::/10).
     if (seg[0] & 0xffc0) == 0xfe80 || (seg[0] & 0xffc0) == 0xfec0 {
         return Some(ForbiddenIpReason::LinkLocalOrMetadata);
     }
 
-    // Unique local address (fc00::/7).
     if (seg[0] & 0xfe00) == 0xfc00 {
         return Some(ForbiddenIpReason::PrivateNetwork);
     }
 
-    // Discard-only (0100::/64, RFC 6666).
     if seg[0..4] == [0x0100, 0, 0, 0] {
         return Some(ForbiddenIpReason::ReservedOrDocumentation);
     }
 
-    // Documentation (2001:db8::/32) and Teredo tunneling (2001::/32).
     if seg[0] == 0x2001 && (seg[1] == 0x0db8 || seg[1] == 0x0000) {
         return Some(ForbiddenIpReason::ReservedOrDocumentation);
     }
 
-    // Only global unicast (2000::/3) is considered publicly routable.
     if (seg[0] & 0xe000) != 0x2000 {
         return Some(ForbiddenIpReason::ReservedOrDocumentation);
     }
@@ -316,7 +279,6 @@ mod tests {
             );
         }
 
-        // Adjacent non-private addresses should pass.
         assert_eq!(classify_forbidden_ip(ip("172.15.255.255")), None);
         assert_eq!(classify_forbidden_ip(ip("172.32.0.1")), None);
         assert_eq!(classify_forbidden_ip(ip("100.63.255.255")), None);
@@ -336,24 +298,20 @@ mod tests {
             ("2001:db8::1", ForbiddenIpReason::ReservedOrDocumentation),
             ("2001::1", ForbiddenIpReason::ReservedOrDocumentation),
             ("100::1", ForbiddenIpReason::ReservedOrDocumentation),
-            // IPv4-mapped IPv6 bypass attempts
             ("::ffff:127.0.0.1", ForbiddenIpReason::Loopback),
             ("::ffff:10.0.0.1", ForbiddenIpReason::PrivateNetwork),
             (
                 "::ffff:169.254.169.254",
                 ForbiddenIpReason::LinkLocalOrMetadata,
             ),
-            // NAT64 well-known prefix wrapping private/metadata IPv4
             ("64:ff9b::127.0.0.1", ForbiddenIpReason::Loopback),
             (
                 "64:ff9b::169.254.169.254",
                 ForbiddenIpReason::LinkLocalOrMetadata,
             ),
             ("64:ff9b:1::1", ForbiddenIpReason::ReservedOrDocumentation),
-            // 6to4 wrapping 127.0.0.1 (0x7f00:0001) and 169.254.169.254 (0xa9fe:a9fe)
             ("2002:7f00:0001::1", ForbiddenIpReason::Loopback),
             ("2002:a9fe:a9fe::1", ForbiddenIpReason::LinkLocalOrMetadata),
-            // Deprecated IPv4-compatible IPv6
             ("::127.0.0.1", ForbiddenIpReason::Loopback),
         ];
 
@@ -365,7 +323,6 @@ mod tests {
             );
         }
 
-        // Canonicalization unwraps ::ffff:127.0.0.1 -> 127.0.0.1
         assert_eq!(
             canonicalize_ip(IpAddr::V6(Ipv6Addr::new(
                 0, 0, 0, 0, 0, 0xffff, 0x7f00, 0x0001

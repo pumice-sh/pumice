@@ -205,7 +205,6 @@ impl AgentTokenStore {
         let guard = self.tokens.read().ok()?;
         let mut matched: Option<AgentTokenScope> = None;
 
-        // Scan every entry without short-circuiting so verification timing does not leak matches.
         for entry in guard.values() {
             if constant_time_hash_eq(
                 &entry.digest,
@@ -258,13 +257,11 @@ impl AgentTokenStore {
     }
 }
 
-/// Compute SHA-256 digest and byte length of `token`.
 #[must_use]
 pub(crate) fn token_digest(token: &str) -> ([u8; 32], usize) {
     (Sha256::digest(token.as_bytes()).into(), token.len())
 }
 
-/// Constant-time comparison over two SHA-256 digests and lengths.
 #[must_use]
 pub(crate) fn constant_time_hash_eq(
     expected_digest: &[u8; 32],
@@ -279,7 +276,6 @@ pub(crate) fn constant_time_hash_eq(
     std::hint::black_box(diff) == 0 && expected_len == provided_len
 }
 
-/// Constant-time token comparison over SHA-256 digests so neither token bytes nor length leak.
 #[must_use]
 pub(crate) fn constant_time_digest_eq(
     expected_digest: &[u8; 32],

@@ -1,5 +1,3 @@
-//! Configuration types and JSON policy/secret loader for `pumice-proxy`.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -21,22 +19,16 @@ use crate::tls::{
     UpstreamTlsConfig, UpstreamTlsPolicy, UpstreamTlsRule,
 };
 
-/// Default maximum buffered HTTP request body size (16 MiB).
 const DEFAULT_MAX_REQUEST_BODY_BYTES: usize = 16 * 1024 * 1024;
 
-/// Default maximum buffered HTTP response body size (16 MiB).
 const DEFAULT_MAX_RESPONSE_BODY_BYTES: usize = 16 * 1024 * 1024;
 
-/// Default TCP connect timeout to upstream hosts.
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Default end-to-end HTTP request/response timeout to upstream hosts.
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Default idle timeout for HTTPS `CONNECT` tunnels.
 const DEFAULT_TUNNEL_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// Default maximum number of concurrent client connections per proxy listener.
 const DEFAULT_MAX_CONCURRENT_CONNECTIONS: usize = 256;
 
 /// Resource bounds and timeouts protecting the host proxy against slowloris or memory exhaustion
@@ -514,7 +506,6 @@ mod tests {
         );
         assert!(!runtime.profile.tls().mitm.matches_target("github.com", 443));
 
-        // Contradiction: mitm_hosts set while mitm_enabled = false.
         let bad_mitm = serde_json::json!({
             "allowed_hosts": ["api.openai.com:443"],
             "tls": {
@@ -526,7 +517,6 @@ mod tests {
         cfg.into_runtime_config()
             .expect_err("mitm_hosts without mitm_enabled must fail");
 
-        // Contradiction: custom_only with zero CA certs.
         let empty_custom = serde_json::json!({
             "tls": {
                 "upstream_root_trust": "custom_only"
@@ -536,7 +526,6 @@ mod tests {
         cfg.into_runtime_config()
             .expect_err("custom_only with empty CA list must fail");
 
-        // Unknown TLS field rejected.
         let unknown_tls = r#"{"tls": {"unknown_tls_flag": true}}"#;
         serde_json::from_str::<ProxyFileConfig>(unknown_tls)
             .expect_err("unknown tls field must be rejected");
@@ -591,7 +580,6 @@ mod tests {
             .check_http_capability("api.github.com", "GET", "/repos/other")
             .expect_err("capability denies /repos/other");
 
-        // Verify scoped secret loaded from JSON enforces allowed_methods & allowed_path_prefixes.
         let gh_ph = profile
             .guest_env()
             .get("GITHUB_TOKEN")

@@ -1,5 +1,3 @@
-//! Declarative fleet `WarmSpec` C0 checkpoint prewarming and `CacheKey` refresh (`/v1/fleet/warm`).
-
 use std::collections::BTreeMap;
 use std::sync::Arc;
 

@@ -3,13 +3,6 @@
     reason = "integration test crate defines top-level #[test] functions"
 )]
 
-//! Additional HTTP/OpenAPI 3.1.0 gateway verification tests:
-//! - Strict OpenAPI 3.1.0 `$ref`, `operationId`, parameter, and schema consistency checks
-//! - Active persistent PTY session listing and HTTP `DELETE` (`?signal=15`) via gRPC `RunInteractive`
-//! - JSON `null` handling for optional fields, URL-encoded workspace branch names, and non-dry-run
-//!   `merge-back` over HTTP
-//! - Early `--http-auth-token ""` rejection in `pumiced` before acquiring socket/lock
-
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::net::SocketAddr;
@@ -339,12 +332,10 @@ async fn openapi_spec_has_valid_refs_unique_operations_and_path_parameters() {
         }
     }
 
-    // /v1/healthz is exempt from auth and should not document 401.
     let healthz = &paths["/v1/healthz"]["get"];
     assert_eq!(healthz["security"], json!([]));
     assert!(healthz["responses"].get("401").is_none());
 
-    // Parent checkpoint filter query param is documented on /v1/sandboxes.
     let list_sb_params = paths["/v1/sandboxes"]["get"]["parameters"]
         .as_array()
         .unwrap();
@@ -354,7 +345,6 @@ async fn openapi_spec_has_valid_refs_unique_operations_and_path_parameters() {
             .any(|p| p["name"] == "parent_checkpoint_id")
     );
 
-    // Wave 2 NDJSON streaming and file transfer routes are documented with expected schemas & params.
     let run_stream = &paths["/v1/sandboxes/{id}/run/stream"]["post"];
     assert_eq!(run_stream["operationId"], "runCommandStream");
     assert_eq!(
@@ -419,7 +409,6 @@ async fn active_pty_session_list_and_close_via_http_and_null_fields_and_merge_ba
             .unwrap();
     });
 
-    // 1. Mock VirtioConsole guest for an interactive persistent PTY session.
     let ctrl_sock = tmp.path().join("ctrl-http-pty.sock");
     let console_listener = UnixListener::bind(&ctrl_sock).unwrap();
     let saw_cancel = Arc::new(tokio::sync::Notify::new());
@@ -528,7 +517,6 @@ async fn active_pty_session_list_and_close_via_http_and_null_fields_and_merge_ba
         Some(run_command_event::Event::Stdout(ref b)) if b == b"pty-online\n"
     ));
 
-    // List active PTY session over HTTP.
     let list_resp = send_json(
         http_addr,
         "GET",
@@ -548,7 +536,6 @@ async fn active_pty_session_list_and_close_via_http_and_null_fields_and_merge_ba
     assert_eq!(sessions[0]["rows"], 24);
     assert_eq!(sessions[0]["argv"], json!(["/bin/sh"]));
 
-    // Close active PTY session over HTTP with ?signal=15.
     let close_resp = send_json(
         http_addr,
         "DELETE",
@@ -581,7 +568,6 @@ async fn active_pty_session_list_and_close_via_http_and_null_fields_and_merge_ba
     assert_eq!(list_after.status, 200);
     assert_eq!(list_after.json()["sessions"], json!([]));
 
-    // 2. JSON `null` on optional request fields should not fail deserialization.
     let run_nulls = send_json(
         http_addr,
         "POST",
@@ -614,11 +600,9 @@ async fn active_pty_session_list_and_close_via_http_and_null_fields_and_merge_ba
         Some(json!({ "secrets": null })),
     )
     .await;
-    // Sandbox has no network enabled -> FailedPrecondition (412), not 400 JSON parse failure.
     assert_eq!(reload_nulls.status, 412);
     assert_eq!(reload_nulls.json()["error"]["code"], "failed_precondition");
 
-    // 3. URL-encoded branch deletion + non-dry-run merge-back over HTTP.
     let base_ws = tmp.path().join("ws-base");
     let modified_ws = tmp.path().join("ws-mod");
     let target_host_dir = tmp.path().join("ws-target");
@@ -698,7 +682,6 @@ async fn active_pty_session_list_and_close_via_http_and_null_fields_and_merge_ba
         "new-file\n"
     );
 
-    // Percent-encoded slash `%2F` in branch path parameter resolves cleanly.
     let del_encoded = send_json(
         http_addr,
         "DELETE",
@@ -1124,7 +1107,6 @@ async fn ndjson_run_stream_and_binary_file_copy_and_64mib_limit_roundtrip() {
     mgr.register_managed_sandbox("sb-io".into(), String::new(), None, Some(console))
         .unwrap();
 
-    // 1. Pre-stream error envelopes on /run/stream (400 empty argv, 400 bad JSON, 404 missing sandbox)
     let bad_argv = send_json(
         http_addr,
         "POST",
@@ -1159,7 +1141,6 @@ async fn ndjson_run_stream_and_binary_file_copy_and_64mib_limit_roundtrip() {
     assert_eq!(missing_sb.status, 404);
     assert_eq!(missing_sb.json()["error"]["code"], "not_found");
 
-    // 2. Concurrent /run/stream while sandbox is already Running returns 412 failed_precondition BEFORE streaming.
     let busy_addr = http_addr;
     let slow_task = tokio::spawn(async move {
         send_json(
@@ -1245,7 +1226,6 @@ async fn ndjson_run_stream_and_binary_file_copy_and_64mib_limit_roundtrip() {
         })
     );
 
-    // 3. Binary single-file upload + mode preservation + download roundtrip (case-insensitive format)
     let bin_bytes: Vec<u8> = (0..=255u8).cycle().take(70_000).collect();
     let expected_sha = format!("{:x}", Sha256::digest(&bin_bytes));
     let put_bin = send_raw_http(
@@ -1307,7 +1287,6 @@ async fn ndjson_run_stream_and_binary_file_copy_and_64mib_limit_roundtrip() {
     );
     assert_eq!(get_bin.body, bin_bytes);
 
-    // 4. tar_gz directory upload + auto-detected download roundtrip
     let mut tar_gz_buf = Vec::new();
     {
         let enc = GzEncoder::new(&mut tar_gz_buf, Compression::default());
@@ -1335,7 +1314,6 @@ async fn ndjson_run_stream_and_binary_file_copy_and_64mib_limit_roundtrip() {
     assert_eq!(put_tar.status, 200);
     assert_eq!(put_tar.json()["files_transferred"], 1);
 
-    // Omitting `format` auto-detects SingleFile -> TarGz fallback on directory.
     let get_tar = send_raw_http(
         http_addr,
         "GET",
@@ -1359,7 +1337,6 @@ async fn ndjson_run_stream_and_binary_file_copy_and_64mib_limit_roundtrip() {
     );
     assert_eq!(get_tar.body, tar_gz_buf);
 
-    // 5. Validation & pre-header errors on /files
     for (method, uri, code) in [
         ("PUT", "/v1/sandboxes/sb-io/files", 400),
         ("PUT", "/v1/sandboxes/sb-io/files?path=relative/bad", 400),
@@ -1393,7 +1370,6 @@ async fn ndjson_run_stream_and_binary_file_copy_and_64mib_limit_roundtrip() {
         assert!(resp.json()["error"]["code"].is_string());
     }
 
-    // 6. 64 MiB upload cap returns 413 Payload Too Large (both Content-Length and chunked streaming)
     let mut cl_stream = TcpStream::connect(http_addr).await.unwrap();
     let cl_req = format!(
         "PUT /v1/sandboxes/sb-io/files?path=/tmp/too-big HTTP/1.1\r\nHost: {http_addr}\r\nConnection: close\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\n\r\n",
@@ -1405,7 +1381,6 @@ async fn ndjson_run_stream_and_binary_file_copy_and_64mib_limit_roundtrip() {
     assert_eq!(cl_resp.status, 413);
     assert_eq!(cl_resp.json()["error"]["code"], "invalid_argument");
 
-    // Chunked streaming upload exceeding 64 MiB without Content-Length
     let mut chunk_stream = TcpStream::connect(http_addr).await.unwrap();
     let chunk_head = format!(
         "PUT /v1/sandboxes/sb-io/files?path=/tmp/too-big-chunked HTTP/1.1\r\nHost: {http_addr}\r\nConnection: close\r\nContent-Type: application/octet-stream\r\nTransfer-Encoding: chunked\r\n\r\n"
@@ -1427,7 +1402,6 @@ async fn ndjson_run_stream_and_binary_file_copy_and_64mib_limit_roundtrip() {
     assert_eq!(chunk_resp.status, 413);
     assert_eq!(chunk_resp.json()["error"]["code"], "invalid_argument");
 
-    // 7. Incremental streaming: first NDJSON stdout event arrives BEFORE the 250ms command finishes.
     let mut inc_stream = TcpStream::connect(http_addr).await.unwrap();
     let inc_body = serde_json::to_vec(&json!({ "argv": ["incremental"] })).unwrap();
     let inc_req = format!(
@@ -1469,7 +1443,6 @@ async fn ndjson_run_stream_and_binary_file_copy_and_64mib_limit_roundtrip() {
     assert_eq!(inc_events[1]["type"], "exit");
     assert_eq!(inc_events[1]["status"], "EXITED");
 
-    // 9. Timed-out NDJSON exit event fields.
     let to_resp = send_json(
         http_addr,
         "POST",
@@ -1490,7 +1463,6 @@ async fn ndjson_run_stream_and_binary_file_copy_and_64mib_limit_roundtrip() {
     assert_eq!(to_events[0]["timed_out"], true);
     assert_eq!(to_events[0]["cancelled"], false);
 
-    // 10. Uncompressed `format=tar` upload & download roundtrip + 0-byte single_file roundtrip.
     let mut raw_tar = Vec::new();
     {
         let mut builder = tar::Builder::new(&mut raw_tar);
@@ -1570,7 +1542,6 @@ async fn ndjson_run_stream_and_binary_file_copy_and_64mib_limit_roundtrip() {
     );
     assert!(get_empty.body.is_empty());
 
-    // 11. Exact 64 MiB boundary upload is accepted (while 64 MiB + 1 was rejected above).
     let exact_64mib = vec![0x5Au8; MAX_FILE_COPY_UPLOAD_BYTES];
     let exact_sha = format!("{:x}", Sha256::digest(&exact_64mib));
     let put_exact = send_raw_http(
@@ -1594,8 +1565,6 @@ async fn ndjson_run_stream_and_binary_file_copy_and_64mib_limit_roundtrip() {
     );
     assert_eq!(put_exact.json()["sha256"], exact_sha);
 
-    // 11. Mid-stream failure on /run/stream emits {"type":"error",...} after headers are sent
-    // (must run last because mock_guest drops the VirtioConsole connection to simulate mid-stream failure).
     let mid_err = send_json(
         http_addr,
         "POST",

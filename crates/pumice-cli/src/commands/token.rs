@@ -85,7 +85,6 @@ pub struct TokenRevokeArgs {
     pub target: RemoteTargetArgs,
 }
 
-/// Request payload matching `pumice-daemon`'s `MintAgentTokenRequestJson`.
 #[derive(Debug, Clone, Serialize)]
 struct MintAgentTokenRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -96,7 +95,6 @@ struct MintAgentTokenRequest {
     ttl_secs: Option<u64>,
 }
 
-/// Response payload matching `pumice-daemon`'s `MintAgentTokenResponseJson`.
 #[derive(Clone, Serialize, Deserialize)]
 struct MintAgentTokenResponse {
     token_id: String,
@@ -120,7 +118,6 @@ impl fmt::Debug for MintAgentTokenResponse {
     }
 }
 
-/// Redacted metadata entry matching `pumice-daemon`'s `AgentTokenInfoJson`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct AgentTokenInfo {
     token_id: String,
@@ -131,13 +128,11 @@ struct AgentTokenInfo {
     expired: bool,
 }
 
-/// Response payload matching `pumice-daemon`'s `ListAgentTokensResponseJson`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ListAgentTokensResponse {
     tokens: Vec<AgentTokenInfo>,
 }
 
-/// Response payload matching `pumice-daemon`'s `DeletedResponseJson`.
 #[derive(Debug, Clone, Deserialize)]
 struct DeletedResponse {
     deleted: bool,

@@ -82,7 +82,6 @@ mod tests {
         assert!(base_info.allocated_bytes > 0);
         assert_eq!(base_info.digest_sha256.len(), 64);
 
-        // Verify base file is read-only (0o444) and direct write opens are rejected.
         let base_meta = std::fs::symlink_metadata(&base_info.path).unwrap();
         assert_eq!(base_meta.mode() & 0o777, 0o444);
         if !is_root() {
@@ -98,11 +97,9 @@ mod tests {
             assert_eq!(append_err.kind(), ErrorKind::PermissionDenied);
         }
 
-        // Source disk was not mutated and remains writable 0o600.
         let src_meta = std::fs::symlink_metadata(&src_info.path).unwrap();
         assert_eq!(src_meta.mode() & 0o777, 0o600);
 
-        // Clone ephemeral writable disk and mutate it aggressively.
         let clone_rep = store.clone_ephemeral_cache(&key, &session_a).unwrap();
         assert_eq!(clone_rep.src, base_info.path);
         assert_eq!(clone_rep.dst, store.disk_path(&session_a));
@@ -122,7 +119,6 @@ mod tests {
             f.sync_all().unwrap();
         }
 
-        // Confirm ephemeral clone has mutated bytes, while base digest and bytes are unchanged.
         let mut buf = [0u8; 18];
         File::open(&clone_rep.dst)
             .unwrap()
@@ -137,7 +133,6 @@ mod tests {
             base_info.digest_sha256
         );
 
-        // Delete the ephemeral clone and re-verify base SHA-256 and fresh clone cleanliness.
         store.delete_disk(&session_a).unwrap();
         assert!(!store.disk_path(&session_a).exists());
 
@@ -189,22 +184,18 @@ mod tests {
         let info_b = store.promote_cache_base(&src_b, &key_b).unwrap();
         let info_a = store.promote_cache_base(&src_a, &key_a).unwrap();
 
-        // Duplicate promote fails cleanly without clobbering.
         assert!(matches!(
             store.promote_cache_base(&src_a, &key_a),
             Err(DiskError::AlreadyExists(_))
         ));
 
-        // Listing returns sorted CacheBaseInfo entries.
         assert_eq!(store.list_cache_bases().unwrap(), vec![info_a, info_b]);
 
-        // Clone fails cleanly if target disk already exists.
         assert!(matches!(
             store.clone_ephemeral_cache(&key_a, &src_b),
             Err(DiskError::AlreadyExists(_))
         ));
 
-        // Delete unlinks read-only base without error, then returns NotFound on repeat.
         store.delete_cache_base(&key_a).unwrap();
         assert!(!store.cache_base_path(&key_a).exists());
         assert!(matches!(
@@ -249,11 +240,9 @@ mod tests {
             store.clone_ephemeral_cache(&evil_key, &sess),
             Err(DiskError::UnsafePath(_))
         ));
-        // Target of rejected symlink must still exist untouched.
         assert!(outside.exists());
         std::fs::remove_file(store.cache_base_path(&evil_key)).unwrap();
 
-        // Lock contention on source disk and target session disk.
         let src = DiskId::try_new("locked-src").unwrap();
         let info = store.create_disk_raw(&src, 1024 * 1024).unwrap();
         {
@@ -285,7 +274,6 @@ mod tests {
         ));
         drop(dst_guard);
 
-        // Tight physical quota rejects over-budget ephemeral clone and cleans up.
         let tight_store = DiskStore::with_config(
             dir.path(),
             DiskStoreConfig {
@@ -301,7 +289,6 @@ mod tests {
         ));
         assert!(!tight_store.disk_path(&sess).exists());
 
-        // Logical quota rejects promoting or cloning oversized base.
         let logical_tight = DiskStore::with_config(
             dir.path(),
             DiskStoreConfig {

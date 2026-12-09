@@ -1,5 +1,3 @@
-//! Hot network egress policy updates and secret rotation handlers with rollback safety.
-
 use std::collections::HashMap;
 
 use pumice_proto::v1::{

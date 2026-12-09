@@ -1,5 +1,3 @@
-//! Workspace, persistent disk, offline image, and PTY session MCP tool dispatchers.
-
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};

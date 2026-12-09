@@ -116,8 +116,6 @@ pub fn parse_key_val(raw: &str) -> Result<(String, String)> {
     Ok((key.to_string(), val.to_string()))
 }
 
-/// Resolve a host path relative to the CLI's current working directory before sending it over
-/// UDS gRPC to `pumiced` (which may run in a different working directory).
 pub(crate) fn resolve_host_path_string(path: &Path) -> Result<String> {
     if path.is_absolute() {
         return Ok(path.display().to_string());

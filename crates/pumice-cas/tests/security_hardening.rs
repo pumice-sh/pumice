@@ -88,7 +88,6 @@ mod tests {
         let store = WorkspaceStore::open(tmp.path().join("cas")).expect("open store");
         let opts = IngestOptions::default();
 
-        // Classic Tar Slip: d -> ., d/pwn -> ../escaped.txt, pwn regular file
         let mut b = Builder::new(Vec::new());
         let mut h1 = Header::new_gnu();
         h1.set_size(0);
@@ -109,7 +108,6 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, CasError::UnsafePath(_)), "err={err}");
 
-        // Forward-referenced multi-hop escape: `a/b/esc -> sub/../escaped` defined BEFORE `a/b/sub -> ../..`
         let mut b2 = Builder::new(Vec::new());
         let mut f1 = Header::new_gnu();
         f1.set_size(0);
@@ -131,7 +129,6 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, CasError::UnsafePath(_)), "err={err}");
 
-        // Symlink cycle: x -> y, y -> x
         let mut b3 = Builder::new(Vec::new());
         let mut c1 = Header::new_gnu();
         c1.set_size(0);
@@ -157,7 +154,6 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let store = WorkspaceStore::open(tmp.path().join("cas")).expect("open store");
 
-        // Build a legitimate tree with a regular file `pwn`.
         let src = tmp.path().join("src");
         fs::create_dir_all(&src).expect("mkdir src");
         fs::write(src.join("pwn"), b"payload").expect("write pwn");
@@ -165,7 +161,6 @@ mod tests {
             .snapshot_directory(&src, &IngestOptions::default())
             .expect("snapshot src");
 
-        // Pre-plant a dangling symlink `dest/pwn -> ../escaped.txt`.
         let outer = tmp.path().join("outer");
         let dest = outer.join("dest");
         fs::create_dir_all(&dest).expect("mkdir dest");
@@ -182,7 +177,6 @@ mod tests {
             "O_NOFOLLOW must prevent creating escaped.txt outside dest"
         );
 
-        // Real FIFO inside host directory must be rejected by snapshot_directory.
         let fifo_dir = tmp.path().join("fifo_dir");
         fs::create_dir_all(&fifo_dir).expect("mkdir fifo_dir");
         let status = Command::new("mkfifo")
@@ -205,7 +199,6 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let store = WorkspaceStore::open(tmp.path().join("cas")).expect("open store");
 
-        // Gzip bomb: 128 KiB of zeros compresses tiny, but exceeds 8 KiB max_bytes.
         let mut encoder = GzEncoder::new(Vec::new(), FlateCompression::best());
         {
             let mut tar_b = Builder::new(&mut encoder);
@@ -238,7 +231,6 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, CasError::LimitExceeded(_)), "err={err}");
 
-        // Deep path exceeds max_path_depth = 4.
         let mut deep_b = Builder::new(Vec::new());
         let mut hdr = Header::new_gnu();
         hdr.set_entry_type(EntryType::Regular);
@@ -260,7 +252,6 @@ mod tests {
         let store = WorkspaceStore::open(tmp.path().join("cas")).expect("open store");
         let opts = IngestOptions::default();
 
-        // Direct .git/hooks injection rejected.
         let mut b = Builder::new(Vec::new());
         let mut hdr = Header::new_gnu();
         hdr.set_entry_type(EntryType::Regular);
@@ -274,7 +265,6 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, CasError::ProtectedPath(_)), "err={err}");
 
-        // Case-variant nested .GIT/config rejected.
         let mut b2 = Builder::new(Vec::new());
         let mut h2 = Header::new_gnu();
         h2.set_entry_type(EntryType::Regular);
@@ -288,7 +278,6 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, CasError::ProtectedPath(_)), "err={err}");
 
-        // Symlink resolving into .git rejected.
         let mut b3 = Builder::new(Vec::new());
         let mut h3 = Header::new_gnu();
         h3.set_entry_type(EntryType::Symlink);
@@ -302,7 +291,6 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, CasError::ProtectedPath(_)), "err={err}");
 
-        // merge_back_to_git rejects GitDirPolicy::Allow unconditionally.
         let empty = store.objects().empty_tree().expect("empty tree");
         let bad_opts = MergeBackOptions {
             git_dir_policy: GitDirPolicy::Allow,
@@ -332,7 +320,6 @@ mod tests {
         let store = WorkspaceStore::open(tmp.path().join("cas")).expect("open store");
         let opts = IngestOptions::default();
 
-        // Base tree contains a legal symlink `a/b/sub -> ../..` (resolves to workspace root).
         let mut b1 = Builder::new(Vec::new());
         let mut h1 = Header::new_gnu();
         h1.set_size(0);
@@ -345,8 +332,6 @@ mod tests {
             .ingest_tar(&base_tar, Compression::None, &opts)
             .expect("base tree should be valid");
 
-        // Incoming delta adds `a/b/esc -> sub/../escaped.txt` which alone looks benign,
-        // but combined with `a/b/sub -> ../..` from base escapes workspace root!
         let mut b2 = Builder::new(Vec::new());
         let mut h2 = Header::new_gnu();
         h2.set_size(0);

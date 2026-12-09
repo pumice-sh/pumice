@@ -107,7 +107,6 @@ mod tests {
         assert!(patch.contains("-two"), "patch={patch}");
         assert!(patch.contains("+TWO"), "patch={patch}");
 
-        // Exercise max_lines_per_file replace-all fallback and max_file_bytes oversized summary.
         let line_opts = UnifiedDiffOptions {
             max_lines_per_file: 1,
             ..UnifiedDiffOptions::default()
@@ -148,7 +147,6 @@ mod tests {
             .snapshot_directory(&ws, &IngestOptions::default())
             .expect("snapshot ro base");
 
-        // Restore write bit in fixture dir so we can mutate and clean up tempdir cleanly.
         fs::set_permissions(ws.join("ro"), fs::Permissions::from_mode(0o755)).expect("chmod ro");
         fs::set_permissions(ws.join("ro/nested"), fs::Permissions::from_mode(0o755))
             .expect("chmod nested");
@@ -168,7 +166,6 @@ mod tests {
             & 0o777;
         assert_eq!(ro_mode, 0o555, "ro dir mode should be preserved");
 
-        // Mutate workspace while keeping ro/ at 0o555, then incrementally sync `out`.
         write_file(&ws, "ro/child.txt", b"child v2\n", 0o644);
         write_file(&ws, "ro/added.txt", b"new in ro\n", 0o644);
         fs::remove_dir_all(ws.join("ro/nested")).expect("rm nested");
@@ -198,7 +195,6 @@ mod tests {
             & 0o777;
         assert_eq!(ro_mode_after, 0o555);
 
-        // Restore write permissions so TempDir drop can delete `out`.
         fs::set_permissions(out.join("ro"), fs::Permissions::from_mode(0o755))
             .expect("cleanup chmod");
     }
@@ -228,7 +224,6 @@ mod tests {
             .expect("checkout");
         run_git(&apply_dir, &["init", "-q"]);
 
-        // 0o644 -> 0o600 is invisible to Git (both are 100644); must not emit empty `diff --git`.
         fs::set_permissions(ws.join("mode_only.txt"), fs::Permissions::from_mode(0o600))
             .expect("chmod 0600");
         fs::remove_dir_all(ws.join("dir_to_file")).expect("rm dir_to_file");
@@ -299,11 +294,9 @@ mod tests {
         let ws = tmp.path().join("ws");
 
         write_file(&ws, "target.txt", b"hello\n", 0o644);
-        // Lexicographic order creates `a_link` -> `zz_link` before `zz_link`, then `m_link` -> `a_link`.
         symlink("zz_link", ws.join("a_link")).expect("a_link");
         symlink("a_link", ws.join("m_link")).expect("m_link");
         symlink("target.txt", ws.join("zz_link")).expect("zz_link");
-        // Valid dangling relative chain staying inside workspace root.
         symlink("missing_local.txt", ws.join("d_first")).expect("d_first");
         symlink("d_first", ws.join("d_second")).expect("d_second");
 
@@ -385,8 +378,6 @@ mod tests {
         let store = WorkspaceStore::open(tmp.path().join("cas")).expect("open store");
         let empty = store.objects().empty_tree().expect("empty tree");
 
-        // Build DAG: P -> Q -> C1 -> C2 -> C3, and A has parents [C3, P], while B = Q.
-        // Q is a direct ancestor of A, so the ONLY true LCA of (A, Q) is Q (NOT P!).
         let p = store
             .create_commit(empty, vec![], CommitOptions::new("P"))
             .expect("P");
@@ -514,7 +505,6 @@ mod tests {
         let repo = tmp.path().join("repo");
         init_git_repo(&repo);
 
-        // Force OpenPGP commit signing with a failing binary, and detach HEAD.
         run_git(&repo, &["config", "commit.gpgsign", "true"]);
         run_git(&repo, &["config", "gpg.format", "openpgp"]);
         run_git(&repo, &["config", "gpg.program", "/bin/false"]);
@@ -540,7 +530,6 @@ mod tests {
             .snapshot_directory(&agent_dir, &IngestOptions::default())
             .expect("target");
 
-        // Reject ambiguous `HEAD` as target Git branch name.
         let head_err = store
             .merge_back_to_git(
                 snap.commit.snapshot.tree,
@@ -655,7 +644,6 @@ mod tests {
                             CommitOptions::new(format!("w{worker}-{iter}")),
                         )
                         .expect("commit_directory during concurrent gc");
-                    // Immediately verify committed tree and blob remain readable.
                     let flat = store
                         .objects()
                         .flatten_tree(res.snapshot.tree)
@@ -686,7 +674,6 @@ mod tests {
             handle.join().expect("worker thread panicked");
         }
 
-        // Verify every branch head is still 100% intact after stress run.
         let branches = store.list_branches().expect("list branches");
         assert_eq!(branches.len(), 4);
         for b in branches {

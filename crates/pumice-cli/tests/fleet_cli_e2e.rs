@@ -4,9 +4,6 @@
     reason = "integration test crate defines top-level #[tokio::test] functions"
 )]
 
-//! End-to-end CLI test driving the real `pumice` binary against an in-process `pumice-hub`
-//! (`SqliteFleetStore`) and a mock `pumiced` host server.
-
 use std::collections::BTreeSet;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
@@ -277,10 +274,8 @@ async fn fleet_cli_round_trip_against_real_pumice_hub() {
         .await
     });
 
-    // Give the listener a brief yield, then exercise the CLI end-to-end.
     tokio::time::sleep(Duration::from_millis(20)).await;
 
-    // 1. Enroll host via CLI.
     let enrolled = run_pumice_json(vec![
         "--json".to_owned(),
         "fleet".to_owned(),
@@ -306,7 +301,6 @@ async fn fleet_cli_round_trip_against_real_pumice_hub() {
     assert_eq!(enrolled["host_id"], "node-cli-1");
     assert_eq!(enrolled["state"], "ENROLLING");
 
-    // Poll mock pumiced once so host transitions READY.
     assert_eq!(poll_once(&hub_state).await, 1);
     assert_eq!(
         store.get_host("node-cli-1").unwrap().state,
@@ -338,7 +332,6 @@ async fn fleet_cli_round_trip_against_real_pumice_hub() {
     .await;
     assert_eq!(status_json["ready_hosts"], 1);
 
-    // 2. Drain -> inspect -> undrain via CLI.
     let drained = run_pumice_json(vec![
         "--json".to_owned(),
         "fleet".to_owned(),
@@ -371,7 +364,6 @@ async fn fleet_cli_round_trip_against_real_pumice_hub() {
     .await;
     assert_eq!(undrained["state"], "READY");
 
-    // 3. OIDC policy add -> ls -> rm.
     let policy = run_pumice_json(vec![
         "--json".to_owned(),
         "fleet".to_owned(),
@@ -417,7 +409,6 @@ async fn fleet_cli_round_trip_against_real_pumice_hub() {
     .await;
     assert!(store.list_oidc_policies(None).unwrap().is_empty());
 
-    // 4. Hub API token mint -> ls -> revoke.
     let minted = run_pumice_json(vec![
         "--json".to_owned(),
         "fleet".to_owned(),
@@ -466,7 +457,6 @@ async fn fleet_cli_round_trip_against_real_pumice_hub() {
     ])
     .await;
 
-    // 4b. Warm dry-run and live prewarm + CacheKey refresh via CLI.
     let dry_warm = run_pumice_json(vec![
         "--json".to_owned(),
         "fleet".to_owned(),
@@ -535,7 +525,6 @@ async fn fleet_cli_round_trip_against_real_pumice_hub() {
             .contains("cargo-main")
     );
 
-    // 5. Lease create -> ls -> inspect -> release.
     let created_lease = run_pumice_json(vec![
         "--json".to_owned(),
         "fleet".to_owned(),
@@ -616,7 +605,6 @@ async fn fleet_cli_round_trip_against_real_pumice_hub() {
     assert!(daemon_state.lock().unwrap().sandboxes.is_empty());
     assert!(daemon_state.lock().unwrap().lease_tokens.is_empty());
 
-    // 6. Remove host after lease is completed.
     let rm_host = run_pumice_json(vec![
         "--json".to_owned(),
         "fleet".to_owned(),

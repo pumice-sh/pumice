@@ -1,5 +1,3 @@
-//! Forward HTTP/1.1 request handling, L7 capability checks, secret injection, and scrubbing.
-
 use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -64,7 +62,6 @@ pub(super) async fn handle_http_forward(
         None => (guest_port, false),
     };
 
-    // Fast pre-DNS egress check so disallowed hosts never trigger DNS lookups or body reads.
     match profile.policy().evaluate_host(&host, port) {
         PolicyDecision::Allow => {}
         PolicyDecision::DenyPolicy { reason } => {
@@ -211,9 +208,6 @@ pub(super) async fn execute_upstream_http_exchange(
     is_mitm: bool,
     preconnected_tls: Option<ClientTlsStream<TcpStream>>,
 ) -> Response<Full<Bytes>> {
-    // Phase 1: block cross-host, method/path-scope, or disallowed-component placeholder
-    // exfiltration BEFORE DNS lookup or opening any upstream socket, without materializing real
-    // secret bytes yet.
     if let Err(err) = profile.vault().validate_request_for_method(
         &host,
         method.as_str(),
@@ -234,8 +228,6 @@ pub(super) async fn execute_upstream_http_exchange(
         },
     };
 
-    // Phase 2: inject real secrets in-flight strictly after policy, L7 capability, SSRF, and
-    // upstream dial/TLS pass.
     let injection_report = match profile.vault().inject_request_for_method(
         &host,
         method.as_str(),
@@ -254,15 +246,12 @@ pub(super) async fn execute_upstream_http_exchange(
         );
     }
 
-    // Prevent compressed upstream responses (gzip/br/zstd) from bypassing Aho-Corasick
-    // response secret scrubbing on secret-scrubbing hosts or injected requests.
     let force_identity_encoding = !injection_report.injected_secret_names.is_empty()
         || profile.vault().has_secrets_for_host(&host);
     if force_identity_encoding {
         headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("identity"));
     }
 
-    // Canonical Host header and single-use Connection: close for upstream isolation.
     let host_header = format_host_header(&host, port, use_tls);
     if let Ok(hv) = HeaderValue::from_str(&host_header) {
         headers.insert(HOST, hv);
@@ -289,9 +278,6 @@ pub(super) async fn execute_upstream_http_exchange(
         match attempt {
             Ok(resp) => break resp,
             Err(ForwardFailure::Transport(_)) if used_preconnected && method.is_idempotent() => {
-                // RFC 9112 §6.3.2: if the pre-connected CONNECT upstream socket closed before
-                // serving an idempotent Request 1 (for example TLS 1.3 NewSessionTicket followed
-                // by server idle EOF), transparently re-dial once with full SSRF validation.
                 used_preconnected = false;
                 upstream_stream =
                     match dial_upstream_stream(state, profile, &method, &host, port, use_tls).await
@@ -323,10 +309,6 @@ pub(super) async fn execute_upstream_http_exchange(
     let (status, mut resp_headers, mut resp_body) = upstream_resp;
     strip_hop_by_hop_headers(&mut resp_headers);
 
-    // Fail closed if upstream ignores `Accept-Encoding: identity` on a secret-bound request and
-    // returns a compressed `Content-Encoding` (`gzip`, `deflate`, `br`, `zstd`, etc.) that would
-    // bypass Aho-Corasick response secret scrubbing. Scrub raw header values before case-folding
-    // so uppercase or encoded secrets echoed inside `Content-Encoding` cannot evade scrubbing.
     if force_identity_encoding
         && let Some(compressed_encoding) =
             compressed_content_encoding_scrubbed(&resp_headers, |raw| {
@@ -356,8 +338,6 @@ pub(super) async fn execute_upstream_http_exchange(
         );
     }
 
-    // Defense-in-depth: scrub any echoed real secret bytes (including derived Basic base64
-    // encodings sent on this request) back to opaque placeholders.
     let scrub_report = profile.vault().scrub_response_with_report(
         &injection_report,
         &mut resp_headers,

@@ -3,9 +3,6 @@
     reason = "integration test crate defines top-level #[tokio::test] functions"
 )]
 
-//! End-to-end tests for `pumice-hub`: host enrollment, polling, locality placement,
-//! hybrid proxy/direct data plane, OIDC enforcement, quota caps, draining, and lease reaping.
-
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::net::SocketAddr;
@@ -394,7 +391,6 @@ async fn enrollment_heartbeat_affinity_hybrid_proxy_direct_and_drain() {
             .unwrap();
     });
 
-    // Enroll both hosts.
     for (id, addr) in [("host-warm", warm_addr), ("host-cold", cold_addr)] {
         let (st, body) = http_json(
             hub_addr,
@@ -421,7 +417,6 @@ async fn enrollment_heartbeat_affinity_hybrid_proxy_direct_and_drain() {
     assert_eq!(status["warm_c0_count"], 1);
     assert_eq!(status["cache_key_count"], 1);
 
-    // Mint restricted CI_RUNNER token for `untrusted-pr`.
     let (st, tok_resp) = http_json(
         hub_addr,
         "POST",
@@ -437,7 +432,6 @@ async fn enrollment_heartbeat_affinity_hybrid_proxy_direct_and_drain() {
     assert_eq!(st, 201);
     let ci_tok = tok_resp["token"].as_str().unwrap().to_owned();
 
-    // Create HYBRID lease matching `sha256:warm-repo-1` -> lands on host-warm via fork!
     let lease_req = json!({
         "idempotency_key": "run-100-job-1",
         "labels": { "tier": "untrusted-pr" },
@@ -473,7 +467,6 @@ async fn enrollment_heartbeat_affinity_hybrid_proxy_direct_and_drain() {
     let direct_addr: SocketAddr = direct_url.strip_prefix("http://").unwrap().parse().unwrap();
     let direct_tok = lease_resp["direct"]["lease_token"].as_str().unwrap();
 
-    // Idempotent retry returns existing lease with zero additional forks.
     let (st, dup) = http_json(
         hub_addr,
         "POST",
@@ -486,7 +479,6 @@ async fn enrollment_heartbeat_affinity_hybrid_proxy_direct_and_drain() {
     assert_eq!(dup["lease"]["lease_id"], lease_id);
     assert_eq!(warm_st.fork_calls.load(Ordering::Relaxed), 1);
 
-    // Direct data-plane run succeeds using minted host lease_token.
     let (st, direct_run) = http_json(
         direct_addr,
         "POST",
@@ -498,7 +490,6 @@ async fn enrollment_heartbeat_affinity_hybrid_proxy_direct_and_drain() {
     assert_eq!(st, 200);
     assert_eq!(direct_run["host"], "host-warm");
 
-    // Hub reverse proxy forwards run and injects host lease token automatically.
     let (st, proxy_run) = http_json(
         hub_addr,
         "POST",
@@ -510,7 +501,6 @@ async fn enrollment_heartbeat_affinity_hybrid_proxy_direct_and_drain() {
     assert_eq!(st, 200);
     assert_eq!(proxy_run["host"], "host-warm");
 
-    // Non-whitelisted paths through lease proxy are rejected with 403.
     let (st, _) = http_json(
         hub_addr,
         "GET",
@@ -530,7 +520,6 @@ async fn enrollment_heartbeat_affinity_hybrid_proxy_direct_and_drain() {
     .await;
     assert_eq!(st, 403);
 
-    // Drain host-warm -> next lease spills onto host-cold.
     let (st, drain_resp) = http_json(
         hub_addr,
         "POST",
@@ -564,7 +553,6 @@ async fn enrollment_heartbeat_affinity_hybrid_proxy_direct_and_drain() {
     assert!(second_lease["direct"].is_null());
     assert_eq!(cold_st.create_calls.load(Ordering::Relaxed), 1);
 
-    // Release first lease cleans host sandbox and lease token.
     let (st, rel) = http_json(
         hub_addr,
         "DELETE",
@@ -647,7 +635,6 @@ async fn oidc_jwks_policy_clamping_quota_and_ttl_reaper() {
     assert_eq!(st, 201);
     assert_eq!(poll_once(&hub_state).await, 1);
 
-    // Enroll declarative OIDC policy.
     let (st, _) = http_json(
         hub_addr,
         "POST",
@@ -690,7 +677,6 @@ async fn oidc_jwks_policy_clamping_quota_and_ttl_reaper() {
     };
     let jwt = encode(&header, &claims, &enc_key).unwrap();
 
-    // OIDC request gets policy-clamped parameters (`RO`, vcpu=2, mem=1024, ttl=60).
     let (st, oidc_lease) = http_json(
         hub_addr,
         "POST",
@@ -713,7 +699,6 @@ async fn oidc_jwks_policy_clamping_quota_and_ttl_reaper() {
     assert_eq!(oidc_lease["lease"]["ttl_secs"], 60);
     assert_eq!(oidc_lease["lease"]["pr_number"], 42);
 
-    // Second distinct lease on same PR exceeds max_concurrent_per_pr (1) -> 429.
     let (st, quota_err) = http_json(
         hub_addr,
         "POST",
@@ -728,7 +713,6 @@ async fn oidc_jwks_policy_clamping_quota_and_ttl_reaper() {
     .await;
     assert_eq!(st, 429, "expected 429, got {quota_err}");
 
-    // Bad/HS256 token rejected with 401.
     let hs_jwt = encode(
         &Header::new(Algorithm::HS256),
         &claims,
@@ -745,7 +729,6 @@ async fn oidc_jwks_policy_clamping_quota_and_ttl_reaper() {
     .await;
     assert_eq!(st, 401);
 
-    // 1-second TTL lease reaped cleanly by reaper.
     let (st, short_lease) = http_json(
         hub_addr,
         "POST",

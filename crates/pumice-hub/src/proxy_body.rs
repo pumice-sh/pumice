@@ -1,5 +1,3 @@
-//! Streaming HTTP body wrapper with downstream-drop cancellation for `pumice-hub` proxy responses.
-
 use std::io;
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -10,7 +8,6 @@ use http::StatusCode;
 use hyper::body::{Body as HyperBody, Frame, SizeHint};
 use tokio::sync::mpsc;
 
-/// Upstream HTTP response headers paired with a streamable (or unary) Axum body.
 pub struct StreamingHttpResponse {
     pub status: StatusCode,
     pub headers: Vec<(String, String)>,
@@ -40,7 +37,6 @@ impl StreamChunkRx {
     }
 }
 
-/// [`HyperBody`] backed by a chunk channel that invokes `on_cancel` if dropped before EOF.
 pub(crate) struct StreamProxyBody {
     rx: StreamChunkRx,
     remaining_len: Option<u64>,
@@ -113,7 +109,6 @@ impl Drop for StreamProxyBody {
     }
 }
 
-/// Return `true` for safe non-hop-by-hop response headers forwarded by `pumice-hub` proxy.
 #[must_use]
 pub(crate) fn is_safe_proxy_response_header(name: &str) -> bool {
     name.eq_ignore_ascii_case("content-type")

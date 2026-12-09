@@ -1,5 +1,3 @@
-//! Pure CLI spec parsers, exit-code mapping, and `pumice.toml` merge helpers.
-
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -25,10 +23,10 @@ fn merge_kv_pairs(defaults: &BTreeMap<String, String>, cli: &mut Vec<(String, St
     if defaults.is_empty() {
         return;
     }
-    let cli_keys: HashSet<String> = cli.iter().map(|(k, _)| k.clone()).collect();
+    let cli_keys: HashSet<&str> = cli.iter().map(|(k, _)| k.as_str()).collect();
     let mut merged: Vec<(String, String)> = defaults
         .iter()
-        .filter(|(k, _)| !cli_keys.contains(*k))
+        .filter(|(k, _)| !cli_keys.contains(k.as_str()))
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
     merged.append(cli);
@@ -156,7 +154,6 @@ pub(super) enum CopyEndpoint {
 }
 
 pub(super) fn parse_copy_endpoint(raw: &str) -> CopyEndpoint {
-    // Paths starting with `/`, `./`, or `../` are always local.
     if raw.starts_with('/') || raw.starts_with("./") || raw.starts_with("../") {
         return CopyEndpoint::Local(PathBuf::from(raw));
     }

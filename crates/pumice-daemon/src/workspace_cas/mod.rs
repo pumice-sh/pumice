@@ -161,8 +161,6 @@ impl SyncedSandboxWorkspace {
 #[derive(Debug)]
 pub struct WorkspaceCasManager {
     pub(super) store: WorkspaceStore,
-    /// Tracks the last synced CAS tree per `(sandbox_id, normalized_guest_path)` so subsequent
-    /// pushes compute minimal content-hash deltas instead of re-sending unchanged files.
     pub(super) synced: RwLock<HashMap<(String, String), SyncedSandboxWorkspace>>,
     pub(super) next_seq: AtomicU64,
 }
@@ -215,7 +213,6 @@ impl WorkspaceCasManager {
                     "workspace must specify branch or host_repo_path".to_string(),
                 )
             })?;
-            // Fail fast before booting/forking a VM if the referenced branch does not exist.
             let _ = self.store.branch_head(b).map_err(map_cas_error)?;
             None
         } else {

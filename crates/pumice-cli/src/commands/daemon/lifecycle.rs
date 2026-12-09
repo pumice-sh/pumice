@@ -1,5 +1,3 @@
-//! Foreground and background process lifecycle helpers for `pumiced`.
-
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::os::unix::fs::PermissionsExt;

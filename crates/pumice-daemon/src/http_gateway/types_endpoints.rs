@@ -1,5 +1,3 @@
-//! Endpoint request and response DTOs for the HTTP/OpenAPI gateway.
-
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};

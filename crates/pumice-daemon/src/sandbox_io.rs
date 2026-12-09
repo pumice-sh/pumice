@@ -1,6 +1,3 @@
-//! Sandbox guest I/O operations: streaming `RunCommand`, interactive PTY `RunInteractive`,
-//! internal guest helpers, `CopyToSandbox`, and `CopyFromSandbox`.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -27,7 +24,6 @@ use crate::sandbox_state::{
     map_exit_status, map_wire_error_to_status, wait_optional_vmm_exit,
 };
 
-/// Timeout for single file/archive copy operations.
 const DEFAULT_COPY_TIMEOUT: Duration = Duration::from_secs(60);
 const DEFAULT_PTY_COLS: u16 = 80;
 const DEFAULT_PTY_ROWS: u16 = 24;
@@ -794,8 +790,6 @@ impl SandboxManager {
                     session_id: Some(session_id.clone()),
                     abort_tx: run_abort_tx,
                 });
-                // Attach atomically under `sandboxes.write()` so concurrent reattaches cannot
-                // overtake each other out-of-order and abort the newer viewer.
                 let (v_tx, v_rx) = oneshot::channel::<String>();
                 let outcome = session.attach(resolved_pty.replay_bytes, v_tx);
                 Action::Reattach {
@@ -905,8 +899,6 @@ impl SandboxManager {
                     "/".to_string()
                 };
                 let start_req = ExecStart {
-                    // Keep persistent PTY sessions alive without the 60s default command timeout
-                    // unless the caller explicitly specified `timeout_ms > 0`.
                     timeout_ms: params.timeout_ms,
                     cwd,
                     argv: params.argv.clone(),
@@ -1348,9 +1340,6 @@ fn spawn_pty_viewer_task(
                         }
                         None => {
                             in_stream = None;
-                            // For detachable persistent PTY sessions, closing the request half on
-                            // gRPC disconnect must NOT send stdin EOF to the guest shell; callers
-                            // send `StdinEof(true)` explicitly when they intend EOF.
                             if !session.detach_on_disconnect() && !stdin_eof_sent {
                                 stdin_eof_sent = true;
                                 if session.is_alive() {
@@ -1566,8 +1555,6 @@ impl SandboxManager {
     }
 }
 
-/// Run an internal guest command over `console` (outside user `Running` accounting, e.g. during
-/// boot mount, checkpoint/teardown unmount, or CA setup) and return `(exit_code, stdout, stderr)`.
 pub(crate) async fn run_internal_guest_exec(
     console: &ConsoleClient,
     argv: Vec<String>,
@@ -1678,7 +1665,6 @@ pub(crate) async fn run_internal_guest_exec(
     Ok((exit.exit_code, out_str, err_str))
 }
 
-/// Mount the attached `/dev/vda` ext4 persistent disk at `mount_path` inside the guest.
 pub(crate) async fn mount_guest_disk(
     console: &ConsoleClient,
     mount_path: &str,
@@ -1710,7 +1696,6 @@ pub(crate) async fn mount_guest_disk(
     Ok(())
 }
 
-/// Best-effort sync and unmount of the guest persistent disk prior to VMM stop or checkpointing.
 pub(crate) async fn unmount_guest_disk(console: &ConsoleClient, mount_path: &str) {
     match run_internal_guest_exec(
         console,
@@ -1741,7 +1726,6 @@ pub(crate) async fn unmount_guest_disk(console: &ConsoleClient, mount_path: &str
     }
 }
 
-/// Copy the public ephemeral MITM root CA certificate PEM bytes to `guest_path` inside the guest.
 pub(crate) async fn install_mitm_ca(
     console: &ConsoleClient,
     guest_path: &str,

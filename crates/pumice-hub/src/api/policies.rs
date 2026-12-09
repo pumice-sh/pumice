@@ -1,5 +1,3 @@
-//! HTTP management endpoints for GitHub OIDC policies and static hub API tokens.
-
 use axum::Extension;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;

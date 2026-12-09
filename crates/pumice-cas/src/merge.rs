@@ -239,7 +239,6 @@ impl WorkspaceStore {
             }
         }
 
-        // Detect file/symlink-vs-directory path-prefix conflicts in the merged result.
         let mut prefix_conflict_paths = BTreeSet::new();
         for path in merged.keys() {
             let mut cur = path.parent();
@@ -265,8 +264,6 @@ impl WorkspaceStore {
             return Ok(MergeOutcome::Conflict { conflicts });
         }
 
-        // Preserve explicit ancestor directory entries (and their custom modes, e.g. 0o700) when
-        // one side deleted an ancestor directory while the other side added a descendant inside it.
         let mut missing_ancestors: BTreeMap<RelPath, FlatEntry> = BTreeMap::new();
         for path in merged.keys() {
             let mut cur = path.parent();
@@ -522,7 +519,6 @@ fn overlaps_target_changes(path: &RelPath, target_paths: &BTreeSet<RelPath>) -> 
     if target_paths.contains(path) {
         return true;
     }
-    // Check if any ancestor of `path` is changed in target (e.g., directory replaced by file).
     let mut cur = path.parent();
     while let Some(anc) = cur {
         if target_paths.contains(&anc) {
@@ -530,7 +526,6 @@ fn overlaps_target_changes(path: &RelPath, target_paths: &BTreeSet<RelPath>) -> 
         }
         cur = anc.parent();
     }
-    // Check if `path` is an ancestor of any changed target path.
     let prefix = format!("{}/", path.as_str());
     target_paths
         .iter()

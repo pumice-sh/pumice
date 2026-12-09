@@ -3,19 +3,6 @@
     reason = "integration test crate defines top-level #[test] functions"
 )]
 
-//! End-to-end in-process gRPC integration tests for `pumiced`.
-//!
-//! Verifies:
-//! - UDS socket (`0600`) and runtime directory (`0700`) permissions
-//! - `flock` double-start prevention and graceful cleanup of socket + PID on shutdown
-//! - `GetCapabilities` and `grpc.reflection.v1` service discovery (`pumice.v1.SandboxService`)
-//! - Explicit state machine via gRPC (cold rollback `FAILED_PRECONDITION`, `RUNNING ->
-//!   ROLLING_BACK` stream abort, checkpoint refcount blocking `RemoveCheckpoint`)
-//! - `CopyToSandbox` & `CopyFromSandbox` over mock `ctrl.sock` (including `CopyFormat::Unspecified`
-//!   auto-fallback to `TarGz` and Invariant I7 malicious tar rejection in daemon)
-//! - Unexpected child VMM `SIGKILL` -> `FAILED` state with `serial_log_tail` via `GetSandbox`
-//! - Unimplemented MVP 2/3 feature guards (`network`, `workspace`, `pty`)
-
 use std::collections::HashMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -120,7 +107,6 @@ async fn daemon_permissions_flock_reflection_capabilities_and_shutdown() {
     let shutdown_tx = spawned.shutdown_tx;
     let server_task = spawned.task;
 
-    // 1. Verify runtime directory is 0700 and socket is 0600.
     let dir_mode = fs::metadata(sock_path.parent().unwrap())
         .unwrap()
         .permissions()
@@ -131,14 +117,12 @@ async fn daemon_permissions_flock_reflection_capabilities_and_shutdown() {
     assert_eq!(sock_mode, 0o600);
     assert!(pid_path.exists());
 
-    // 2. Second bind on the same socket must fail due to flock.
     let err = DaemonServer::bind(cfg).unwrap_err();
     assert!(
         err.to_string().contains("already running"),
         "expected flock rejection, got {err}"
     );
 
-    // 3. Query GetCapabilities over UDS.
     let channel = connect_channel(&sock_path).await;
     let mut client = SandboxServiceClient::new(channel.clone());
     let caps = client
@@ -158,7 +142,6 @@ async fn daemon_permissions_flock_reflection_capabilities_and_shutdown() {
     assert!(flags.workspace_cow);
     assert!(flags.interactive_pty);
 
-    // 4. Verify gRPC reflection v1 advertises `pumice.v1.SandboxService`.
     let mut refl = ServerReflectionClient::new(channel);
     let req_stream = tokio_stream::once(ServerReflectionRequest {
         host: String::new(),
@@ -181,7 +164,6 @@ async fn daemon_permissions_flock_reflection_capabilities_and_shutdown() {
         "reflection services missing SandboxService: {services:?}"
     );
 
-    // 5. Verify Path B network/workspace fast validation and unimplemented PTY guard.
     let net_err = client
         .create_sandbox(CreateSandboxRequest {
             network: Some(NetworkConfig {
@@ -243,7 +225,6 @@ async fn daemon_permissions_flock_reflection_capabilities_and_shutdown() {
         .unwrap_err();
     assert_eq!(bad_pty_err.code(), Code::InvalidArgument);
 
-    // 6. Graceful shutdown removes socket + PID file.
     let _ = shutdown_tx.send(());
     tokio::time::timeout(Duration::from_secs(5), server_task)
         .await
@@ -265,7 +246,6 @@ async fn grpc_copy_validation_rollback_abort_refcount_and_vmm_crash() {
     let shutdown_tx = spawned.shutdown_tx;
     let server_task = spawned.task;
 
-    // Seed a checkpoint in the store.
     let (snap, mem) = mgr.checkpoints().prepare_checkpoint_paths("cp-1").unwrap();
     fs::write(&snap, b"snap").unwrap();
     fs::write(&mem, b"mem").unwrap();
@@ -298,11 +278,9 @@ async fn grpc_copy_validation_rollback_abort_refcount_and_vmm_crash() {
         })
         .unwrap();
 
-    // Register a cold sandbox to test FAILED_PRECONDITION on RollbackSandbox.
     mgr.register_managed_sandbox("sb-cold".into(), String::new(), None, None)
         .unwrap();
 
-    // Register a sandbox backed by a real supervised child process for SIGKILL crash test.
     let crash_vmm = Arc::new(
         VmmProcess::spawn_supervised(
             Path::new("/bin/sh"),
@@ -316,11 +294,9 @@ async fn grpc_copy_validation_rollback_abort_refcount_and_vmm_crash() {
     mgr.register_managed_sandbox("sb-crash".into(), String::new(), Some(crash_vmm), None)
         .unwrap();
 
-    // Register a forked sandbox attached to a mock ctrl.sock for CopyTo / CopyFrom / Run+Rollback.
     let ctrl_sock = tmp.path().join("mock-ctrl.sock");
     let listener = UnixListener::bind(&ctrl_sock).unwrap();
 
-    // Build one valid tar.gz and one malicious symlink-slip tar.gz.
     let valid_tar_gz = {
         let mut tb = Builder::new(Vec::new());
         let mut hdr = Header::new_gnu();
@@ -481,7 +457,6 @@ async fn grpc_copy_validation_rollback_abort_refcount_and_vmm_crash() {
     let channel = connect_channel(&sock_path).await;
     let mut client = SandboxServiceClient::new(channel);
 
-    // 1. Cold sandbox rollback -> FAILED_PRECONDITION.
     let rb_err = client
         .rollback_sandbox(RollbackSandboxRequest {
             sandbox_id: "sb-cold".into(),
@@ -490,7 +465,6 @@ async fn grpc_copy_validation_rollback_abort_refcount_and_vmm_crash() {
         .unwrap_err();
     assert_eq!(rb_err.code(), Code::FailedPrecondition);
 
-    // 2. RemoveCheckpoint while referenced by sb-fork -> FAILED_PRECONDITION.
     let rm_cp_err = client
         .remove_checkpoint(RemoveCheckpointRequest {
             checkpoint_id: "cp-1".into(),
@@ -501,7 +475,6 @@ async fn grpc_copy_validation_rollback_abort_refcount_and_vmm_crash() {
         .unwrap_err();
     assert_eq!(rm_cp_err.code(), Code::FailedPrecondition);
 
-    // 3. CopyToSandbox round-trip.
     let upload_stream = tokio_stream::iter(vec![
         CopyToSandboxRequest {
             payload: Some(copy_to_sandbox_request::Payload::Header(
@@ -525,7 +498,6 @@ async fn grpc_copy_validation_rollback_abort_refcount_and_vmm_crash() {
         .into_inner();
     assert_eq!(up_resp.bytes_transferred, 5);
 
-    // 4. CopyFromSandbox with CopyFormat::Unspecified auto-falls back from SingleFile -> TarGz.
     let mut dl_stream = client
         .copy_from_sandbox(CopyFromSandboxRequest {
             sandbox_id: "sb-fork".into(),
@@ -543,7 +515,6 @@ async fn grpc_copy_validation_rollback_abort_refcount_and_vmm_crash() {
     };
     assert_eq!(hdr.format, CopyFormat::TarGz as i32);
 
-    // 5. CopyFromSandbox with malicious symlink-slip archive is rejected BEFORE streaming!
     let evil_err = client
         .copy_from_sandbox(CopyFromSandboxRequest {
             sandbox_id: "sb-fork".into(),
@@ -557,7 +528,6 @@ async fn grpc_copy_validation_rollback_abort_refcount_and_vmm_crash() {
     assert_eq!(evil_err.code(), Code::InvalidArgument);
     assert!(evil_err.message().contains("symlink"));
 
-    // 6. RUNNING -> ROLLING_BACK aborts active RunCommand stream cleanly.
     let mut exec_stream = client
         .run_command(RunCommandRequest {
             sandbox_id: "sb-fork".into(),
@@ -585,7 +555,6 @@ async fn grpc_copy_validation_rollback_abort_refcount_and_vmm_crash() {
     let stream_err = exec_stream.next().await.unwrap().unwrap_err();
     assert_eq!(stream_err.code(), Code::Aborted);
 
-    // 7. SIGKILL child VMM -> sandbox transitions to FAILED with serial_log_tail.
     tokio::time::sleep(Duration::from_millis(100)).await;
     // SAFETY: `crash_pid` is the positive PID of our test child process.
     let rc = unsafe { libc::kill(i32::try_from(crash_pid).unwrap(), libc::SIGKILL) };
@@ -612,7 +581,6 @@ async fn grpc_copy_validation_rollback_abort_refcount_and_vmm_crash() {
     assert!(crashed.exit_reason.contains("signal 9"));
     assert!(crashed.serial_log_tail.contains("kernel-oops-marker"));
 
-    // 8. ListSandboxes state filter finds FAILED sandbox.
     let listed = client
         .list_sandboxes(ListSandboxesRequest {
             states: vec![SandboxState::Failed as i32],
@@ -624,7 +592,6 @@ async fn grpc_copy_validation_rollback_abort_refcount_and_vmm_crash() {
     assert_eq!(listed.sandboxes.len(), 1);
     assert_eq!(listed.sandboxes[0].id, "sb-crash");
 
-    // 9. Remove forked sandbox -> RemoveCheckpoint now succeeds.
     client
         .remove_sandbox(RemoveSandboxRequest {
             sandbox_id: "sb-fork".into(),
@@ -687,7 +654,6 @@ async fn create_sandbox_fails_fast_when_kvm_missing_and_leaves_zero_sandboxes() 
         err.message()
     );
 
-    // Must leave 0 sandboxes behind (no stray FAILED entry).
     let listed = client
         .list_sandboxes(ListSandboxesRequest::default())
         .await
@@ -757,14 +723,12 @@ async fn grpc_multilevel_checkpoint_tree_filters_refcounts_and_recursive_gc() {
     seed_cp("cp-c1", "cp-c0");
     seed_cp("cp-c2", "cp-c1");
 
-    // Register a live sandbox referencing C2.
     mgr.register_managed_sandbox("sb-leaf".into(), "cp-c2".into(), None, None)
         .unwrap();
 
     let channel = connect_channel(&sock_path).await;
     let mut client = SandboxServiceClient::new(channel);
 
-    // List all checkpoints and inspect ancestor/descendant refcount propagation.
     let all = client
         .list_checkpoints(ListCheckpointsRequest::default())
         .await
@@ -787,7 +751,6 @@ async fn grpc_multilevel_checkpoint_tree_filters_refcounts_and_recursive_gc() {
     assert_eq!(all[2].depth, 2);
     assert_eq!(all[2].ref_count, 1);
 
-    // Filter by parent and by ancestor subtree.
     let c0_children = client
         .list_checkpoints(ListCheckpointsRequest {
             label_selector: HashMap::new(),
@@ -821,7 +784,6 @@ async fn grpc_multilevel_checkpoint_tree_filters_refcounts_and_recursive_gc() {
         vec!["cp-c1", "cp-c2"]
     );
 
-    // Non-recursive removal of C0 fails with FAILED_PRECONDITION (has children).
     let err_non_rec = client
         .remove_checkpoint(RemoveCheckpointRequest {
             checkpoint_id: "cp-c0".into(),
@@ -832,7 +794,6 @@ async fn grpc_multilevel_checkpoint_tree_filters_refcounts_and_recursive_gc() {
         .unwrap_err();
     assert_eq!(err_non_rec.code(), Code::FailedPrecondition);
 
-    // Recursive removal of C0 fails with FAILED_PRECONDITION while sb-leaf references C2.
     let err_rec_busy = client
         .remove_checkpoint(RemoveCheckpointRequest {
             checkpoint_id: "cp-c0".into(),
@@ -843,7 +804,6 @@ async fn grpc_multilevel_checkpoint_tree_filters_refcounts_and_recursive_gc() {
         .unwrap_err();
     assert_eq!(err_rec_busy.code(), Code::FailedPrecondition);
 
-    // Remove sb-leaf -> recursive removal of C0 now removes [cp-c2, cp-c1, cp-c0].
     client
         .remove_sandbox(RemoveSandboxRequest {
             sandbox_id: "sb-leaf".into(),

@@ -128,16 +128,13 @@ mod tests {
                 assert!(info.usage.allocated_bytes > 0);
                 assert!(info.usage.allocated_bytes < logical_size / 2);
 
-                // Verify ext4 superblock magic 0xEF53 at offset 1024 + 0x38 = 1080.
                 let mut f = File::open(&info.path).unwrap();
                 f.seek(SeekFrom::Start(1080)).unwrap();
                 let mut magic = [0u8; 2];
                 f.read_exact(&mut magic).unwrap();
                 assert_eq!(u16::from_le_bytes(magic), 0xEF53);
             }
-            Err(DiskError::FormatterUnavailable(_)) => {
-                // Host lacks mkfs.ext4; missing-formatter path covered above.
-            }
+            Err(DiskError::FormatterUnavailable(_)) => {}
             Err(other) => panic!("unexpected mkfs.ext4 error: {other:?}"),
         }
     }
@@ -196,7 +193,6 @@ mod tests {
             forced_report.usage
         );
 
-        // Byte-for-byte verification at extents and inside holes.
         for path in [&dst_auto, &dst_forced_sparse] {
             let f = File::open(path).unwrap();
             let mut buf = [0u8; 13];
@@ -217,7 +213,6 @@ mod tests {
             assert!(hole_buf.iter().all(|&b| b == 0));
         }
 
-        // FailIfExists refuses overwriting an existing destination.
         let dup = clone_image(&src, &dst_auto, OverwritePolicy::FailIfExists, None);
         assert!(matches!(dup, Err(DiskError::AlreadyExists(_))));
     }
@@ -236,7 +231,6 @@ mod tests {
         let info = store.create_disk_raw(&disk, 8 * 1024 * 1024).unwrap();
         assert_eq!(info.usage.logical_bytes, 8 * 1024 * 1024);
 
-        // Write v1 state and take s1.
         {
             let f = OpenOptions::new().write(true).open(&info.path).unwrap();
             f.write_all_at(b"state-v1", 4096).unwrap();
@@ -248,7 +242,6 @@ mod tests {
             CloneMethod::Reflink | CloneMethod::SparseCopy
         ));
 
-        // Mutate to v2 and take s2.
         {
             let f = OpenOptions::new().write(true).open(&info.path).unwrap();
             f.write_all_at(b"state-v2", 4096).unwrap();
@@ -262,7 +255,6 @@ mod tests {
             vec![snap1.clone(), snap2.clone()]
         );
 
-        // Mutate to v3, then roll back to s1 -> v1 restored and v2 tail gone.
         {
             let f = OpenOptions::new().write(true).open(&info.path).unwrap();
             f.write_all_at(b"corrupt!", 4096).unwrap();
@@ -277,7 +269,6 @@ mod tests {
         f.read_exact_at(&mut buf, 1024 * 1024).unwrap();
         assert_eq!(&buf, &[0u8; 8]);
 
-        // Clone disk to a new disk ID.
         store.clone_disk(&disk, &cloned).unwrap();
         assert_eq!(
             store.list_disks().unwrap(),
@@ -287,7 +278,6 @@ mod tests {
         f_clone.read_exact_at(&mut buf, 4096).unwrap();
         assert_eq!(&buf, b"state-v1");
 
-        // Delete single snapshot, then whole disk (verifying snapshots and locks are cleaned).
         store.delete_snapshot(&disk, &snap2).unwrap();
         assert_eq!(store.list_snapshots(&disk).unwrap(), vec![snap1]);
         store.delete_disk(&disk).unwrap();
@@ -314,14 +304,12 @@ mod tests {
         assert!(matches!(err, DiskError::QuotaExceeded { .. }));
         assert!(!store.disk_path(&big).exists());
 
-        // A 16 MiB sparse disk fits easily under the 256 KiB physical quota.
         let ws = DiskId::try_new("ws").unwrap();
         let info = store.create_disk_raw(&ws, 16 * 1024 * 1024).unwrap();
         assert_eq!(info.usage.allocated_bytes, 0);
         assert!(!info.usage.exceeds_quota());
         assert_eq!(info.usage.remaining_quota_bytes(), Some(256 * 1024));
 
-        // Write 300 KiB of non-zero data -> exceeds 256 KiB physical quota on snapshot/clone.
         {
             let mut f = OpenOptions::new().write(true).open(&info.path).unwrap();
             let payload = vec![0x5Au8; 300 * 1024];
@@ -351,7 +339,6 @@ mod tests {
         let disk = DiskId::try_new("locked-ws").unwrap();
         store.create_disk_raw(&disk, 4 * 1024 * 1024).unwrap();
 
-        // Holding lock rejects concurrent operations on the same disk.
         let guard = store.acquire_lock(&disk).unwrap();
         let snap = SnapshotId::try_new("s1").unwrap();
         assert!(matches!(
@@ -361,7 +348,6 @@ mod tests {
         drop(guard);
         store.snapshot(&disk, &snap).unwrap();
 
-        // Symlink root is rejected.
         let link_root = dir.path().join("link_root");
         symlink(dir.path(), &link_root).unwrap();
         assert!(matches!(
@@ -369,7 +355,6 @@ mod tests {
             Err(DiskError::UnsafePath(_))
         ));
 
-        // Symlink disk image is rejected.
         let evil_target = dir.path().join("outside.raw");
         File::create(&evil_target).unwrap();
         let symlink_disk = DiskId::try_new("sym").unwrap();
@@ -403,8 +388,6 @@ mod tests {
         store_unbounded.snapshot(&disk, &snap).unwrap();
         let used = store_unbounded.total_allocated_bytes().unwrap();
 
-        // Re-open with quota just above `disk + snap` (so `total + snap` would fail, but
-        // replacing `disk` with `snap` stays within quota).
         let tight_cfg = DiskStoreConfig {
             max_total_allocated_bytes: Some(used + 8192),
             max_disk_logical_bytes: None,

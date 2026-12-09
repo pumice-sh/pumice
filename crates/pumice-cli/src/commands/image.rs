@@ -249,7 +249,6 @@ async fn warm_capture_baseline(
         })
         .await;
 
-    // Always tear down the temporary warm-boot sandbox even if checkpointing failed.
     let _ = client
         .remove_sandbox(RemoveSandboxRequest {
             sandbox_id,

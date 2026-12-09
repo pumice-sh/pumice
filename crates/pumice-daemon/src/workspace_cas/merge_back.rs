@@ -1,5 +1,3 @@
-//! Drift-checked CAS workspace merge-back into host directories and Git repositories.
-
 use std::path::{Path, PathBuf};
 use std::process::Command as StdCommand;
 

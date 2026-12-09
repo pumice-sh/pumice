@@ -15,14 +15,10 @@ use pumice_proto::wire::{
 use crate::pty;
 use crate::transport::{PortChannel, set_nonblock_cloexec};
 
-/// Grace period to drain remaining stdout/stderr/PTY bytes after the main child exits,
-/// before closing fds and returning `ExecExit` (allowing detached daemons to survive).
 const EXIT_DRAIN_GRACE: Duration = Duration::from_millis(50);
 
-/// Maximum bytes read from a child pipe or PTY master per `epoll` drain call.
 const PIPE_READ_CHUNK: usize = 64 * 1024;
 
-/// Maximum buffered host->guest stdin bytes per execution to bound memory.
 const MAX_STDIN_BUFFER: usize = 1024 * 1024;
 
 /// High-water mark on Port 1 TX queue above which pipe/PTY reads pause to avoid OOM
@@ -295,7 +291,6 @@ impl ExecManager {
         }
 
         if !msg.data.is_empty() {
-            // Try flushing already-buffered stdin before checking the memory bound.
             if !exec.stdin_buf.is_empty() {
                 flush_stdin(epoll_fd, &mut self.fd_to_pipe, exec);
             }
@@ -366,9 +361,7 @@ impl ExecManager {
             cancel.signal
         };
 
-        // Send signal to the entire process group FIRST (and direct pid as belt-and-suspenders)
-        // before closing pipes/PTY, so a flooding child dies from signal rather than racing
-        // SIGPIPE. SAFETY: pgid > 0 (child pid), valid signal number.
+        // SAFETY: pgid > 0 (child pid), valid signal number.
         unsafe {
             libc::kill(-exec.pgid, sig);
             if sig != libc::SIGKILL {
@@ -376,12 +369,10 @@ impl ExecManager {
             }
             libc::kill(exec.pid, libc::SIGKILL);
         }
-        // Immediately tear down pipes/PTY so a stdout/stderr flood stops right away.
         close_exec_pipes(epoll_fd, &mut self.fd_to_pipe, exec);
 
         match exec.exit_state {
             ExitState::ExitedWaitDrain { .. } => {
-                // Already reaped earlier; finalize immediately with cancellation status.
                 self.finalize_exec(
                     epoll_fd,
                     ctrl,
@@ -398,7 +389,6 @@ impl ExecManager {
                 exec.exit_state = ExitState::Cancelling {
                     reason: cancel.reason,
                 };
-                // Reap immediately if the kernel already processed SIGKILL.
                 self.reap_children(epoll_fd, ctrl, data);
             }
         }
@@ -508,77 +498,77 @@ impl ExecManager {
             }
 
             let Some(req_id) = self.pid_to_req.remove(&pid) else {
-                // Detached daemon or orphaned grandchild: cleanly reaped.
                 self.reaped_orphans = self.reaped_orphans.saturating_add(1);
                 continue;
             };
 
-            let (exit_code, signal, status) = decode_wait_status(raw_status);
+            self.handle_reaped_child(epoll_fd, ctrl, data, req_id, raw_status);
+        }
+    }
 
-            let mut finalize_now: Option<(i32, i32, ExecExitStatus)> = None;
-            if let Some(exec) = self.active.get_mut(&req_id) {
-                match exec.exit_state {
-                    ExitState::Cancelling { reason } => {
-                        finalize_now = Some((
-                            exit_code,
-                            if signal == 0 { libc::SIGKILL } else { signal },
-                            cancel_reason_to_status(reason),
-                        ));
-                    }
-                    ExitState::Running => {
-                        // Do NOT kill -pgid: surviving detached background daemons must persist!
-                        let duration_ms = elapsed_ms(exec.started_at);
-                        if !exec.has_open_output_fds() {
-                            finalize_now = Some((exit_code, signal, status));
-                        } else {
-                            exec.exit_state = ExitState::ExitedWaitDrain {
-                                exit_code,
-                                signal,
-                                status,
-                                duration_ms,
-                                drain_deadline: Instant::now() + EXIT_DRAIN_GRACE,
-                            };
-                        }
-                    }
-                    ExitState::ExitedWaitDrain { .. } => {}
-                }
-            }
+    fn handle_reaped_child(
+        &mut self,
+        epoll_fd: RawFd,
+        ctrl: &mut PortChannel,
+        data: &mut PortChannel,
+        req_id: u64,
+        raw_status: libc::c_int,
+    ) {
+        let Some(exec) = self.active.get_mut(&req_id) else {
+            return;
+        };
+        let (exit_code, signal, status) = decode_wait_status(raw_status);
 
-            if let Some((ec, sig, st)) = finalize_now {
-                self.finalize_exec(epoll_fd, ctrl, data, req_id, (ec, sig, st));
-            } else {
-                // Perform one non-blocking drain pass immediately so short commands with
-                // closed pipes/PTY finish in microseconds without waiting for another epoll turn.
-                let in_ev = libc::EPOLLIN as u32;
-                if self
-                    .active
-                    .get(&req_id)
-                    .is_some_and(|e| e.stdout_fd.is_some())
-                {
-                    self.handle_pipe_event(epoll_fd, ctrl, data, req_id, PipeKind::Stdout, in_ev);
-                }
-                if self
-                    .active
-                    .get(&req_id)
-                    .is_some_and(|e| e.stderr_fd.is_some())
-                {
-                    self.handle_pipe_event(epoll_fd, ctrl, data, req_id, PipeKind::Stderr, in_ev);
-                }
-                if self
-                    .active
-                    .get(&req_id)
-                    .is_some_and(|e| e.pty_fd.is_some() && !e.pty_eof)
-                {
-                    self.handle_pipe_event(
-                        epoll_fd,
-                        ctrl,
-                        data,
-                        req_id,
-                        PipeKind::PtyMaster,
-                        in_ev,
-                    );
-                }
+        match exec.exit_state {
+            ExitState::Cancelling { reason } => {
+                let sig = if signal == 0 { libc::SIGKILL } else { signal };
+                self.finalize_exec(
+                    epoll_fd,
+                    ctrl,
+                    data,
+                    req_id,
+                    (exit_code, sig, cancel_reason_to_status(reason)),
+                );
+                return;
             }
+            ExitState::Running if !exec.has_open_output_fds() => {
+                self.finalize_exec(epoll_fd, ctrl, data, req_id, (exit_code, signal, status));
+                return;
+            }
+            ExitState::Running => {
+                let duration_ms = elapsed_ms(exec.started_at);
+                exec.exit_state = ExitState::ExitedWaitDrain {
+                    exit_code,
+                    signal,
+                    status,
+                    duration_ms,
+                    drain_deadline: Instant::now() + EXIT_DRAIN_GRACE,
+                };
+            }
+            ExitState::ExitedWaitDrain { .. } => {}
+        }
+
+        let in_ev = libc::EPOLLIN as u32;
+        if self
+            .active
+            .get(&req_id)
+            .is_some_and(|e| e.stdout_fd.is_some())
+        {
+            self.handle_pipe_event(epoll_fd, ctrl, data, req_id, PipeKind::Stdout, in_ev);
+        }
+        if self
+            .active
+            .get(&req_id)
+            .is_some_and(|e| e.stderr_fd.is_some())
+        {
+            self.handle_pipe_event(epoll_fd, ctrl, data, req_id, PipeKind::Stderr, in_ev);
+        }
+        if self
+            .active
+            .get(&req_id)
+            .is_some_and(|e| e.pty_fd.is_some() && !e.pty_eof)
+        {
+            self.handle_pipe_event(epoll_fd, ctrl, data, req_id, PipeKind::PtyMaster, in_ev);
         }
     }
 
@@ -641,8 +631,6 @@ impl ExecManager {
         }
 
         for (req_id, exit_code, signal, status) in drain_expired {
-            // Grace window expired (likely a surviving detached background daemon holds the pipe
-            // FD). Close our ends and return ExecExit WITHOUT killing the daemon.
             self.finalize_exec(epoll_fd, ctrl, data, req_id, (exit_code, signal, status));
         }
 
@@ -744,7 +732,6 @@ fn drain_output_fd(
             ) {
                 let _ = data.send_frame(&frame);
             }
-            // Yield back to epoll after one full chunk so Port 0 stays ultra-responsive.
             break;
         } else if n == 0 {
             close_or_mark_pty_eof(epoll_fd, fd_to_pipe, data, exec, kind);
@@ -808,7 +795,6 @@ fn flush_stdin(
             Some(libc::EAGAIN) => break,
             Some(libc::EINTR) => continue,
             _ => {
-                // Child closed stdin (EPIPE) or PTY hung up (EIO): discard remaining stdin.
                 exec.stdin_buf.clear();
                 exec.stdin_closed = true;
                 if exec.stdin_fd.is_some() {
@@ -946,12 +932,9 @@ fn resume_exec_pipes(epoll_fd: RawFd, exec: &mut ActiveExec) {
     }
 }
 
-/// Close non-PTY output pipes immediately on EOF, or mark a PTY session EOF while retaining the
-/// master FD open until [`ExecManager::finalize_exec`] / [`ExecManager::cancel_exec`].
-///
-/// Retaining `pty_fd` across slave `close(0..2)` -> `exit_group` prevents Linux `pty_close` from
-/// sending `SIGHUP` to a child (such as GNU coreutils `cat`) that explicitly closes stdio in user
-/// space right before exiting.
+// Retaining `pty_fd` across slave `close(0..2)` -> `exit_group` prevents Linux `pty_close` from
+// sending `SIGHUP` to a child (such as GNU coreutils `cat`) that explicitly closes stdio in user
+// space right before exiting.
 fn close_or_mark_pty_eof(
     epoll_fd: RawFd,
     fd_to_pipe: &mut HashMap<RawFd, (u64, PipeKind)>,
@@ -1166,7 +1149,6 @@ fn prepare_child(req: &ExecStart) -> Result<PreparedChild, String> {
         c_env_entries.iter().map(|s| s.as_ptr()).collect();
     envp_ptrs.push(ptr::null());
 
-    // Resolve `argv[0]` against `PATH` in the parent when it contains no `/`.
     let prog_path: CString = if req.argv[0].contains('/') {
         c_argv[0].clone()
     } else {
@@ -1220,8 +1202,6 @@ fn spawn_child(req: &ExecStart) -> Result<(libc::pid_t, SpawnedIo), String> {
     }
 }
 
-/// Spawn a non-PTY child in its own process group (`setpgid(0, 0)`) with non-blocking
-/// stdin/stdout/stderr pipes using `clone(CLONE_VM | CLONE_VFORK | SIGCHLD)`.
 fn spawn_pipe_child(prep: &PreparedChild) -> Result<(libc::pid_t, SpawnedIo), String> {
     let (in_r_raw, in_w) = make_pipe(libc::O_CLOEXEC)?;
     let (out_r, out_w_raw) = make_pipe(libc::O_CLOEXEC)?;
@@ -1368,7 +1348,6 @@ fn spawn_pipe_child(prep: &PreparedChild) -> Result<(libc::pid_t, SpawnedIo), St
     ))
 }
 
-/// Spawn a child attached to a fresh PTY slave (`setsid` + `TIOCSCTTY` + `tcsetpgrp`).
 fn spawn_pty_child(
     prep: &PreparedChild,
     cols: u16,

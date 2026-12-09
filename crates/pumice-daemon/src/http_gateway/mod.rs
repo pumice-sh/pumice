@@ -442,8 +442,6 @@ async fn bearer_auth_middleware(
             if state.auth_token_digest.is_some() || state.has_static_agent_token {
                 return HttpGatewayError::unauthenticated("missing bearer token").into_response();
             }
-            // Loopback mode with neither operator nor static agent token configured:
-            // preserve existing unauthenticated loopback behavior for Operator routes.
             AuthPrincipal::Operator
         }
     };

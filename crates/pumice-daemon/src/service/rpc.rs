@@ -1,6 +1,3 @@
-//! Tonic [`SandboxService`] trait implementation dispatching RPCs to
-//! [`crate::sandbox::SandboxManager`].
-
 use std::path::PathBuf;
 
 use pumice_proto::v1::sandbox_service_server::SandboxService;

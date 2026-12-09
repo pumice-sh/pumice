@@ -1,5 +1,3 @@
-//! Integration tests for `pumice doctor` diagnostics (valid assets, missing KVM, corrupted SHA-256, unaligned rootfs).
-
 #![allow(
     clippy::tests_outside_test_module,
     reason = "integration test crate defines top-level #[test] functions"
@@ -33,7 +31,6 @@ fn create_valid_assets_dir(dir: &Path) {
     let vmlinux = dir.join("vmlinux");
     let rootfs = dir.join("rootfs.ext4");
     fs::write(&vmlinux, b"fake-elf-kernel-payload-for-doctor-test").unwrap();
-    // Exact 2 MiB multiple for virtio-pmem DAX alignment.
     let rootfs_bytes = vec![0xABu8; usize::try_from(PMEM_ALIGNMENT_BYTES).unwrap()];
     fs::write(&rootfs, &rootfs_bytes).unwrap();
 
@@ -101,7 +98,6 @@ async fn doctor_passes_on_valid_assets_firecracker_and_daemon() {
     assert_eq!(find_check(&report, "daemon")["status"], "pass");
     assert_eq!(report["capabilities"]["daemon_version"], "0.1.0-mock");
 
-    // On hosts with /dev/kvm accessible, overall doctor report must be ok + exit 0.
     if find_check(&report, "kvm")["status"] == "pass" {
         assert_eq!(report["ok"], true);
         assert!(output.status.success());
@@ -116,7 +112,6 @@ async fn doctor_fails_on_missing_kvm_and_corrupted_asset_sha256() {
     create_valid_assets_dir(&assets_dir);
     let fc_bin = create_fake_vmm(tmp.path());
 
-    // Corrupt a single byte of rootfs.ext4 while preserving its 2 MiB size.
     let rootfs_path = assets_dir.join("rootfs.ext4");
     let mut bytes = fs::read(&rootfs_path).unwrap();
     bytes[4096] ^= 0xFF;
@@ -173,7 +168,6 @@ async fn doctor_fails_on_unaligned_rootfs_and_missing_firecracker_human_output()
     let assets_dir = tmp.path().join("assets");
     create_valid_assets_dir(&assets_dir);
 
-    // Truncate rootfs.ext4 to a non-2MiB-aligned size.
     fs::write(assets_dir.join("rootfs.ext4"), vec![0x11u8; 4096]).unwrap();
 
     let missing_sock = tmp.path().join("no-daemon.sock");

@@ -79,7 +79,6 @@ pub fn format_amz_date(unix_secs: u64) -> (String, String) {
     let secs_of_day = unix_secs % 86_400;
     let days = i64::try_from(unix_secs / 86_400).unwrap_or(i64::MAX);
 
-    // Howard Hinnant's civil-from-days algorithm (Gregorian calendar).
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
     let doe = u64::try_from(z - era * 146_097).unwrap_or(0);
@@ -246,12 +245,10 @@ mod tests {
             format_amz_date(0),
             ("19700101".to_owned(), "19700101T000000Z".to_owned())
         );
-        // 2013-05-24 00:00:00 UTC
         assert_eq!(
             format_amz_date(1_369_353_600),
             ("20130524".to_owned(), "20130524T000000Z".to_owned())
         );
-        // 2026-12-03 15:29:00 UTC
         assert_eq!(
             format_amz_date(1_796_311_740),
             ("20261203".to_owned(), "20261203T152900Z".to_owned())

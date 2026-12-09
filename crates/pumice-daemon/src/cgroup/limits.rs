@@ -1,5 +1,3 @@
-//! Per-sandbox cgroup v2 CPU, memory, and block I/O limit computation.
-
 use std::collections::HashMap;
 use std::env;
 use std::path::{Path, PathBuf};

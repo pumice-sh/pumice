@@ -1,5 +1,3 @@
-//! Node telemetry (`GET /v1/node/status`), persistent node ID, and host capacity probes.
-
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -23,14 +21,12 @@ use super::types::{HttpGatewayError, JsonResponse};
 
 const NODE_ID_FILE: &str = "node_id";
 
-/// Warm checkpoint summary exposed in `GET /v1/node/status`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WarmCheckpointSummaryJson {
     pub checkpoint_id: String,
     pub warm_spec_hash: String,
 }
 
-/// Host telemetry snapshot returned by `GET /v1/node/status` for fleet scheduling.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct NodeStatusResponseJson {
     pub node_id: String,
@@ -53,10 +49,6 @@ pub struct NodeStatusResponseJson {
     pub artifact_store_configured: bool,
 }
 
-/// Resolve the configured node ID or load/persist a stable UUID v4 under `<state_dir>/node_id`.
-///
-/// # Errors
-/// Returns an error if creating `state_dir` or reading/writing `<state_dir>/node_id` fails.
 pub(super) fn resolve_or_persist_node_id(config: &DaemonConfig) -> Result<String> {
     if let Some(ref explicit) = config.node_id {
         return Ok(explicit.clone());
@@ -101,7 +93,6 @@ pub(super) fn resolve_or_persist_node_id(config: &DaemonConfig) -> Result<String
     }
 }
 
-/// Probe once whether the `DiskStore` root filesystem supports O(1) `FICLONE` reflinks.
 pub(super) fn probe_ficlone_supported(disks_root: &Path) -> bool {
     let probe_id = Uuid::new_v4().simple();
     let src_path = disks_root.join(format!(".ficlone-probe-src-{probe_id}"));
@@ -132,7 +123,6 @@ pub(super) fn probe_ficlone_supported(disks_root: &Path) -> bool {
     supported
 }
 
-/// Parse `MemTotal` and `MemAvailable` (in MiB) from `/proc/meminfo`-formatted text.
 #[must_use]
 pub(super) fn parse_proc_meminfo(contents: &str) -> Option<(u64, u64)> {
     let mut total_kib = None;
@@ -207,7 +197,6 @@ pub(super) async fn handle_node_status(
             })
         })
         .collect();
-    // `warm_spec_hash` comes directly from CheckpointStore metadata (promoted from labels on insert).
     warm_checkpoints.sort_by(|a, b| {
         a.warm_spec_hash
             .cmp(&b.warm_spec_hash)

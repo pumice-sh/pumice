@@ -1,5 +1,3 @@
-//! Upstream dialing, pinned-IP sockets, bounded body collection, and idle-timed relay helpers.
-
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;

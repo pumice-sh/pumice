@@ -1,5 +1,3 @@
-//! Policy-safe `--profile agent` MCP tool dispatcher and file read/write handlers.
-
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -29,7 +27,6 @@ use super::{
     run_tool_sandbox_run,
 };
 
-/// Default read limit for `sandbox_read_file` in agent profile (1 MiB).
 const DEFAULT_AGENT_READ_FILE_BYTES: u64 = 1024 * 1024;
 
 /// Dispatch a single agent-profile MCP `tools/call` invocation (strictly 7 policy-safe tools).

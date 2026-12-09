@@ -1,5 +1,3 @@
-//! POSIX raw terminal mode, window-size ioctl, and interruptible stdin pump guards.
-
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::Arc;

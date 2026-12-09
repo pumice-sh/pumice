@@ -18,8 +18,8 @@ use bytes::Bytes;
 use pumice_cas::classify_high_risk_path;
 use pumice_cas::{
     BranchName, CasError, CommitOptions, Compression, DeltaBundle, DiffEntry, Digest, DriftPolicy,
-    DriftReason, FlatEntry, HostDriftConflict, IngestOptions, MergeBackOptions,
-    MergeSecurityWarning, RelPath, TreeDiff, WorkspaceStore,
+    DriftReason, FlatEntry, GitDirPolicy, HostDriftConflict, IngestOptions, MergeBackOptions,
+    MergeBackPlan, MergeSecurityWarning, RelPath, TreeDiff, WorkspaceStore,
 };
 use serde::{Deserialize, Serialize};
 use tempfile::TempDir;
@@ -31,7 +31,6 @@ use crate::remote_http::{
 /// Maximum single blob upload size accepted by `PUT /v1/cas/blobs/{digest}` (64 MiB).
 pub const MAX_CAS_BLOB_BYTES: usize = 64 * 1024 * 1024;
 
-/// Maximum number of digests sent in a single `/v1/cas/missing-blobs` request batch.
 const MISSING_BLOBS_BATCH_SIZE: usize = 10_000;
 
 #[derive(Debug, Serialize)]
@@ -681,6 +680,43 @@ struct DeltaApplyOutcome {
     security_warnings: Vec<RemoteMergeSecurityWarning>,
 }
 
+impl DeltaApplyOutcome {
+    fn from_merge_plan(
+        base_tree: Digest,
+        base_matched_local: bool,
+        applied: bool,
+        plan: MergeBackPlan,
+        conflicts: Option<&[HostDriftConflict]>,
+        security_warnings: Option<&[MergeSecurityWarning]>,
+    ) -> Self {
+        let conflicting_drift = conflicts
+            .unwrap_or(&plan.drift_conflicts)
+            .iter()
+            .map(RemoteDriftEntry::from)
+            .collect();
+        let security_warnings = security_warnings
+            .unwrap_or(&plan.security_warnings)
+            .iter()
+            .map(RemoteMergeSecurityWarning::from)
+            .collect();
+        Self {
+            base_tree,
+            target_tree: plan.target_tree,
+            base_matched_local,
+            applied,
+            stats: RemoteDiffStats::from_tree_diff(&plan.diff),
+            unified_patch: plan.patch,
+            conflicting_drift,
+            non_conflicting_drift: plan
+                .non_conflicting_drift
+                .iter()
+                .map(RemoteDriftEntry::from)
+                .collect(),
+            security_warnings,
+        }
+    }
+}
+
 fn snapshot_local_workspace(
     local_dir: &Path,
 ) -> Result<(
@@ -728,11 +764,13 @@ fn apply_remote_delta_safely(
     dry_run: bool,
 ) -> Result<DeltaApplyOutcome> {
     let base_matched_local = local_tree == bundle.base_tree;
-    // Use `IngestOptions::default()` (`GitDirPolicy::Protect`, empty `ignore_names`) so any
-    // `.git` entry inside the untrusted remote delta archive is unconditionally rejected.
-    let delta_ingest_opts = IngestOptions::default();
+    let delta_ingest_opts = IngestOptions {
+        git_dir_policy: GitDirPolicy::Protect,
+        ..IngestOptions::default()
+    };
     let merge_opts = MergeBackOptions {
         drift_policy: DriftPolicy::FailOnConflict,
+        git_dir_policy: GitDirPolicy::Protect,
         allow_high_risk_paths: allow_high_risk,
         ..MergeBackOptions::default()
     };
@@ -746,29 +784,14 @@ fn apply_remote_delta_safely(
             let plan = store
                 .plan_merge_back(local_tree, applied_tree, local_dir, &merge_opts)
                 .map_err(format_merge_cas_error)?;
-            return Ok(DeltaApplyOutcome {
-                base_tree: bundle.base_tree,
-                target_tree: plan.target_tree,
-                base_matched_local: true,
-                applied: false,
-                stats: RemoteDiffStats::from_tree_diff(&plan.diff),
-                unified_patch: plan.patch,
-                conflicting_drift: plan
-                    .drift_conflicts
-                    .iter()
-                    .map(RemoteDriftEntry::from)
-                    .collect(),
-                non_conflicting_drift: plan
-                    .non_conflicting_drift
-                    .iter()
-                    .map(RemoteDriftEntry::from)
-                    .collect(),
-                security_warnings: plan
-                    .security_warnings
-                    .iter()
-                    .map(RemoteMergeSecurityWarning::from)
-                    .collect(),
-            });
+            return Ok(DeltaApplyOutcome::from_merge_plan(
+                bundle.base_tree,
+                true,
+                false,
+                plan,
+                None,
+                None,
+            ));
         }
 
         let res = store
@@ -776,31 +799,14 @@ fn apply_remote_delta_safely(
             .map_err(format_merge_cas_error)?;
 
         let applied = !res.plan.diff.is_empty();
-        return Ok(DeltaApplyOutcome {
-            base_tree: bundle.base_tree,
-            target_tree: res.plan.target_tree,
-            base_matched_local: true,
+        return Ok(DeltaApplyOutcome::from_merge_plan(
+            bundle.base_tree,
+            true,
             applied,
-            stats: RemoteDiffStats::from_tree_diff(&res.plan.diff),
-            unified_patch: res.plan.patch,
-            conflicting_drift: res
-                .plan
-                .drift_conflicts
-                .iter()
-                .map(RemoteDriftEntry::from)
-                .collect(),
-            non_conflicting_drift: res
-                .plan
-                .non_conflicting_drift
-                .iter()
-                .map(RemoteDriftEntry::from)
-                .collect(),
-            security_warnings: res
-                .security_warnings
-                .iter()
-                .map(RemoteMergeSecurityWarning::from)
-                .collect(),
-        });
+            res.plan,
+            None,
+            Some(&res.security_warnings),
+        ));
     }
 
     let applied_tree = match store.apply_delta_tar(
@@ -812,7 +818,6 @@ fn apply_remote_delta_safely(
     ) {
         Ok(tree) => tree,
         Err(CasError::UnsafePath(msg)) => {
-            // Ensure an untrusted `.git` or invalid tar entry is never masked by host drift.
             let empty_tree = store
                 .objects()
                 .write_tree_from_flat(&BTreeMap::new())
@@ -870,28 +875,14 @@ fn apply_remote_delta_safely(
     let combined_conflicts = merge_drift_conflicts(mismatched_conflicts, &plan.drift_conflicts);
 
     if dry_run {
-        return Ok(DeltaApplyOutcome {
-            base_tree: bundle.base_tree,
-            target_tree: plan.target_tree,
-            base_matched_local: false,
-            applied: false,
-            stats: RemoteDiffStats::from_tree_diff(&plan.diff),
-            unified_patch: plan.patch,
-            conflicting_drift: combined_conflicts
-                .iter()
-                .map(RemoteDriftEntry::from)
-                .collect(),
-            non_conflicting_drift: plan
-                .non_conflicting_drift
-                .iter()
-                .map(RemoteDriftEntry::from)
-                .collect(),
-            security_warnings: plan
-                .security_warnings
-                .iter()
-                .map(RemoteMergeSecurityWarning::from)
-                .collect(),
-        });
+        return Ok(DeltaApplyOutcome::from_merge_plan(
+            bundle.base_tree,
+            false,
+            false,
+            plan,
+            Some(&combined_conflicts),
+            None,
+        ));
     }
 
     if !allow_high_risk && !plan.security_warnings.is_empty() {
@@ -910,31 +901,14 @@ fn apply_remote_delta_safely(
         .map_err(format_merge_cas_error)?;
 
     let applied = !res.plan.diff.is_empty();
-    Ok(DeltaApplyOutcome {
-        base_tree: bundle.base_tree,
-        target_tree: res.plan.target_tree,
-        base_matched_local: false,
+    Ok(DeltaApplyOutcome::from_merge_plan(
+        bundle.base_tree,
+        false,
         applied,
-        stats: RemoteDiffStats::from_tree_diff(&res.plan.diff),
-        unified_patch: res.plan.patch,
-        conflicting_drift: res
-            .plan
-            .drift_conflicts
-            .iter()
-            .map(RemoteDriftEntry::from)
-            .collect(),
-        non_conflicting_drift: res
-            .plan
-            .non_conflicting_drift
-            .iter()
-            .map(RemoteDriftEntry::from)
-            .collect(),
-        security_warnings: res
-            .security_warnings
-            .iter()
-            .map(RemoteMergeSecurityWarning::from)
-            .collect(),
-    })
+        res.plan,
+        None,
+        Some(&res.security_warnings),
+    ))
 }
 
 fn detect_mismatched_base_conflicts(
@@ -1182,7 +1156,7 @@ mod tests {
         let path = RelPath::parse("src/config.txt").expect("valid relpath");
         let deleted_path = RelPath::parse("src/removed.txt").expect("valid relpath");
         let base_bytes = b"aaaa";
-        let local_bytes = b"bbbb"; // same 4-byte length as base, different content
+        let local_bytes = b"bbbb";
         let target_bytes = b"cccc";
 
         let mut local_entries = BTreeMap::new();
@@ -1230,7 +1204,6 @@ mod tests {
             ]
         );
 
-        // Matching base digest locally is NOT a conflict.
         let mut clean_local = BTreeMap::new();
         clean_local.insert(path.clone(), file_entry(base_bytes));
         clean_local.insert(deleted_path, file_entry(base_bytes));
@@ -1239,7 +1212,6 @@ mod tests {
                 .expect("detect clean conflicts");
         assert!(clean_conflicts.is_empty(), "{clean_conflicts:?}");
 
-        // Matching target entry locally is ALSO NOT a conflict.
         let mut already_target = BTreeMap::new();
         already_target.insert(path, file_entry(target_bytes));
         let target_conflicts = detect_mismatched_base_conflicts(

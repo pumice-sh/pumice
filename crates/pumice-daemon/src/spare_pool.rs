@@ -304,8 +304,6 @@ impl SpareVmmPool {
         tokio::spawn(async move {
             let completed_cleanly = pool.replenish_standby_loop().await;
             pool.standby_replenishing.store(false, Ordering::Release);
-            // Re-check once after clearing the flag only when the loop finished cleanly (e.g. an
-            // acquire/prewarm raced with exit), never immediately after a preload error.
             let need_more = completed_cleanly
                 && !pool.shutdown.load(Ordering::Acquire)
                 && pool.standby_spec.lock().await.is_some()
@@ -351,10 +349,6 @@ impl SpareVmmPool {
             };
 
             let load_res = async {
-                // Resume briefly with EPTs prefaulted so `ctrl.sock` is accepted, `VmGenId` ACPI
-                // GED + CRNG reseed runs with this VMM's unique 128-bit generation ID, and hot
-                // guest agent pages settle, then pause immediately so the standby consumes zero
-                // CPU and advances no guest timers while waiting in the pool.
                 vmm.load_snapshot_with_options(
                     &spec.snapshot_path,
                     &spec.mem_file_path,

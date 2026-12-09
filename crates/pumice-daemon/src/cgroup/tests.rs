@@ -54,7 +54,6 @@ fn parses_proc_self_cgroup_v2_and_computes_limits_with_vmm_overhead() {
     let limits =
         SandboxCgroupLimits::from_sandbox_config(4, 512, &labels, None, Some(Path::new("/tmp")));
     assert_eq!(limits.cpu_max_value().as_deref(), Some("400000 100000\n"));
-    // 512 MiB + 128 MiB base overhead + 64 MiB (1/8 of 512 MiB) = 704 MiB
     assert_eq!(limits.memory_max_bytes(), Some(704 * 1024 * 1024));
     let io = limits.io.as_ref().unwrap();
     assert_eq!(
@@ -78,12 +77,6 @@ fn applies_cpu_memory_io_limits_enrolls_pid_and_cleans_up_on_drop_and_async() {
         "",
     );
 
-    // Pre-create the expected sandbox dir with fake cgroup control files? No, `apply_for_pid`
-    // creates the dir itself, so in a fake non-kernel temp dir `cpu.max` / `memory.max` /
-    // `io.max` / `cgroup.procs` are created as regular files only if `OpenOptions::write`
-    // (without create) or pre-populated. Wait: `write_cgroup_file` uses `OpenOptions::write(true)`
-    // (without `create`), which matches kernel sysfs semantics! So let's verify what happens on
-    // a real non-kernel directory vs pre-populated dir.
     let gov = CgroupGovernor::with_paths(&mount, &proc_cgroup, None);
     let diag = gov.probe_diagnostics();
     assert_eq!(diag.state, CgroupDelegationState::Writable);
@@ -91,7 +84,6 @@ fn applies_cpu_memory_io_limits_enrolls_pid_and_cleans_up_on_drop_and_async() {
     assert!(diag.memory_enforced);
     assert!(diag.io_enforced);
 
-    // Pre-create `pumice-sb-test` with empty control files simulating kernel cgroupfs auto-creation.
     let sb_dir = target.join("pumice-sb-test");
     fs::create_dir(&sb_dir).unwrap();
     for f in ["cpu.max", "memory.max", "io.max", "cgroup.procs"] {
@@ -140,7 +132,6 @@ fn applies_cpu_memory_io_limits_enrolls_pid_and_cleans_up_on_drop_and_async() {
         "4242\n"
     );
 
-    // Remove simulated virtual files so `rmdir` succeeds just like kernel cgroupfs when empty.
     for f in ["cpu.max", "memory.max", "io.max", "cgroup.procs"] {
         fs::remove_file(sb_dir.join(f)).unwrap();
     }
@@ -162,7 +153,6 @@ fn degrades_gracefully_in_lxc_or_readonly_delegation_without_failing() {
 
     let gov = CgroupGovernor::with_paths(&mount, &proc_cgroup, None);
 
-    // Case 1: sibling process in cgroup.procs blocks subtree_control (simulated non-delegated).
     let diag_busy = gov.probe_diagnostics();
     assert_eq!(
         diag_busy.state,
@@ -188,7 +178,6 @@ fn degrades_gracefully_in_lxc_or_readonly_delegation_without_failing() {
     assert!(!report.enrolled_pid);
     assert!(report.degraded_reason.is_some());
 
-    // Case 2: read-only delegation directory (skip if running as uid 0, which bypasses 0o555).
     // SAFETY: `geteuid` is always safe and has no preconditions.
     let is_root = unsafe { libc::geteuid() } == 0;
     if !is_root {
@@ -202,7 +191,6 @@ fn degrades_gracefully_in_lxc_or_readonly_delegation_without_failing() {
         fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    // Case 3: host probe never panics or mutates state even on real `/sys/fs/cgroup`.
     let host_diag = probe_cgroup_diagnostics();
     assert!(matches!(
         host_diag.state,
@@ -270,7 +258,6 @@ fn resolves_parent_delegation_root_from_daemon_leaf_and_root_cgroup_and_sysfs_pa
     assert_eq!(diag.state, CgroupDelegationState::Writable);
     assert_eq!(diag.delegation_root.as_deref(), Some(parent));
 
-    // Root cgroup (`0::/`) allows `cgroup.subtree_control` even with non-empty `cgroup.procs`.
     let root_tmp = TempDir::new().unwrap();
     let (root_mount, root_proc, _) =
         setup_fake_cgroup_tree(&root_tmp, "/", "cpu memory\n", "", "1\n99999\n");
@@ -278,7 +265,6 @@ fn resolves_parent_delegation_root_from_daemon_leaf_and_root_cgroup_and_sysfs_pa
     let root_diag = root_gov.probe_diagnostics();
     assert_eq!(root_diag.state, CgroupDelegationState::Writable);
 
-    // Partition `(259, 1)` resolves to parent whole block device `(259, 0)` via sysfs.
     let sys_block = tmp.path().join("sys_dev_block");
     let parent_dir = sys_block.join("259:0");
     let part_dir = parent_dir.join("nvme0n1p1");

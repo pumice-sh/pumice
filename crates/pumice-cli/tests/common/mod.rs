@@ -1,5 +1,3 @@
-//! Reusable in-process mock `SandboxService` tonic UDS server for integration tests.
-
 #![allow(
     dead_code,
     reason = "shared integration test helpers are not all used by every test binary"
@@ -163,7 +161,6 @@ impl MockServer {
                 .await;
         });
 
-        // Give the server task a brief tick to begin accepting connections.
         tokio::task::yield_now().await;
 
         Self {

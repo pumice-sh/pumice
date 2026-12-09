@@ -3,10 +3,6 @@
     reason = "integration test crate defines top-level #[tokio::test] functions"
 )]
 
-//! End-to-end tests for `pumiced`'s outbound `HubTunnelAgent`: initial auth retry backoff,
-//! local Axum router dispatch (with zero daemon TCP ports), operator/lease RBAC enforcement,
-//! WebSocket Ping/Pong keepalive, drop/reconnect recovery, and graceful shutdown.
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
@@ -140,7 +136,6 @@ async fn mock_hub_ws_handler(
     assert_eq!(host_id, "node-tunnel-test");
     let attempt = st.attempts.fetch_add(1, Ordering::SeqCst) + 1;
 
-    // Attempt 1 simulates a transient 401/rejection so reconnect backoff is exercised.
     if attempt == 1 {
         return (StatusCode::UNAUTHORIZED, "simulated initial auth failure").into_response();
     }
@@ -168,14 +163,12 @@ async fn mock_hub_ws_handler(
         let mut io = TokioIo::new(upgraded);
 
         if attempt == 2 {
-            // Exercise GET /v1/node/status with operator token.
             let (status, node) =
                 tunnel_rpc(&mut io, 1, "GET", "/v1/node/status", Some(OP_TOKEN), None).await;
             assert_eq!(status, 200, "node status={node}");
             assert_eq!(node["node_id"], "node-tunnel-test");
             assert_eq!(node["labels"], json!({ "tier": "nat-test" }));
 
-            // Mint a scoped lease token over the tunnel, then confirm operator endpoint rejects it (403).
             let (ls_st, ls_body) = tunnel_rpc(
                 &mut io,
                 2,
@@ -197,7 +190,6 @@ async fn mock_hub_ws_handler(
                 tunnel_rpc(&mut io, 3, "GET", "/v1/node/status", Some(lease_tok), None).await;
             assert_eq!(forb_st, 403);
 
-            // Ping/Pong keepalive check.
             write_ws_frame(&mut io, WsOpcode::Ping, b"hb-ping", false)
                 .await
                 .unwrap();
@@ -208,10 +200,8 @@ async fn mock_hub_ws_handler(
             assert_eq!(pong.opcode, WsOpcode::Pong);
             assert_eq!(pong.payload.as_ref(), b"hb-ping");
 
-            // Drop the socket now to verify automatic reconnection!
             drop(io);
         } else {
-            // Reconnected session: serve another status check and signal test completion.
             let (status, node) =
                 tunnel_rpc(&mut io, 10, "GET", "/v1/node/status", Some(OP_TOKEN), None).await;
             assert_eq!(status, 200, "post-reconnect node status={node}");
@@ -220,7 +210,6 @@ async fn mock_hub_ws_handler(
                 let _ = tx.send(());
             }
             st.reconnected_notify.notify_waiters();
-            // Wait until client closes cleanly on shutdown.
             while let Ok(Some(_)) = read_ws_frame(&mut io, true, 4096).await {}
         }
     });

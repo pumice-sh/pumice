@@ -1,5 +1,3 @@
-//! Streaming command execution (NDJSON) and binary file copy HTTP handlers.
-
 use std::convert::Infallible;
 use std::fmt::Write as _;
 use std::io;

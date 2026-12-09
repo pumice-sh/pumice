@@ -1,5 +1,3 @@
-//! MCP JSON Schema definitions for full and `--profile agent` tool surfaces.
-
 use serde_json::{Value, json};
 
 use super::{HARD_MAX_AGENT_EXEC_OUTPUT_BYTES, HARD_MAX_AGENT_READ_FILE_BYTES};

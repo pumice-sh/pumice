@@ -1,5 +1,3 @@
-//! Core domain value types, placeholder tokens, injection targets, bindings, and reports.
-
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -489,8 +487,6 @@ impl fmt::Debug for EncodedScrubPair {
 pub struct InjectionReport {
     /// Deduplicated names of secrets substituted into the outbound request.
     pub injected_secret_names: Vec<String>,
-    /// Any derived encodings (such as rewritten `Basic` base64 payloads) sent upstream on this
-    /// request so response scrubbing can also redact echoed encoded credentials.
     pub(super) encoded_pairs: Vec<EncodedScrubPair>,
 }
 

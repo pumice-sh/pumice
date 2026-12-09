@@ -1,10 +1,3 @@
-//! Upstream HTTPS TLS upgrade (Mode 1), custom trust roots, and opt-in ephemeral local root CA
-//! MITM certificate generation (Mode 2) for `pumice-proxy`.
-//!
-//! All cryptographic operations reuse `aws-lc-rs` via `rustls` and `rcgen` (no `ring` dependency).
-//! Ephemeral CA private keys remain strictly in host memory wrapped in a zeroizing drop guard and
-//! are never exposed to guests or `Debug` output.
-
 use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
 use std::num::NonZeroU16;
@@ -37,19 +30,14 @@ use zeroize::{Zeroize as _, Zeroizing};
 use crate::error::{PolicyError, TlsError};
 use crate::policy::{AllowRule, HostPattern, normalize_host};
 
-/// Default validity duration for a generated ephemeral MITM root CA (30 days).
 const DEFAULT_MITM_CA_VALIDITY: Duration = Duration::from_secs(30 * 24 * 3600);
 
-/// Default validity duration for minted per-host leaf certificates (24 hours).
 const DEFAULT_MITM_LEAF_VALIDITY: Duration = Duration::from_secs(24 * 3600);
 
-/// Default maximum number of minted per-host leaf certificates retained in memory.
 const DEFAULT_MAX_CACHED_LEAF_CERTS: usize = 256;
 
-/// Clock-skew backdate applied to `notBefore` on generated CA and leaf certificates.
 const CERT_NOT_BEFORE_BACKDATE: Duration = Duration::from_secs(3600);
 
-/// Refresh cached leaf certificates when less than this much validity remains.
 const LEAF_REFRESH_MARGIN: Duration = Duration::from_secs(300);
 
 /// Upstream port selection when upgrading a plain HTTP guest request to TLS (Mode 1).
@@ -472,7 +460,6 @@ impl UpstreamTlsConfigBuilder {
             .map_err(|err| TlsError::RustlsConfig(err.to_string()))?
             .with_root_certificates(root_store)
             .with_no_client_auth();
-        // Force HTTP/1.1 negotiation upstream so ALPN-capable servers never switch to h2 framing.
         client_config.alpn_protocols = vec![b"http/1.1".to_vec()];
 
         Ok(UpstreamTlsConfig {
@@ -566,7 +553,6 @@ impl LeafCertCache {
             return None;
         }
         let cert = Arc::clone(&entry.certified_key);
-        // Move to back as most-recently-used.
         self.order.retain(|k| k != host);
         self.order.push_back(host.to_owned());
         Some(cert)
@@ -752,7 +738,6 @@ impl EphemeralMitmCa {
                 .map_err(|err| TlsError::RustlsConfig(err.to_string()))?
                 .with_no_client_auth()
                 .with_cert_resolver(resolver);
-        // Negotiate HTTP/1.1 with the guest so MITM inspection operates on HTTP/1.1 messages.
         server_config.alpn_protocols = vec![b"http/1.1".to_vec()];
         Ok(Arc::new(server_config))
     }
@@ -781,7 +766,6 @@ impl EphemeralMitmCa {
             .leaf_cache
             .lock()
             .expect("leaf cert cache mutex poisoned");
-        // Re-check in case another task raced to mint the same host.
         if let Some(cached) = guard.get_valid(normalized_host, now) {
             return Ok(cached);
         }
@@ -949,7 +933,6 @@ fn random_serial_number() -> Result<SerialNumber, TlsError> {
     SystemRandom::new()
         .fill(&mut bytes)
         .map_err(|_| TlsError::CertGeneration("CSPRNG failure generating serial".to_owned()))?;
-    // Positive ASN.1 INTEGER with non-zero MSB nibble.
     bytes[0] &= 0x7f;
     bytes[0] |= 0x01;
     Ok(SerialNumber::from_slice(&bytes))
@@ -1006,7 +989,6 @@ mod tests {
         let dbg = format!("{ca:?}");
         assert!(dbg.contains("[REDACTED]"));
 
-        // Bounded cache of 2 hosts evicts oldest when 3rd host is minted.
         let c1 = ca.mint_or_get_leaf("a.example.com").expect("leaf a");
         let c1_hit = ca.mint_or_get_leaf("a.example.com").expect("leaf a hit");
         assert!(Arc::ptr_eq(&c1, &c1_hit), "cache hit must reuse leaf");
@@ -1019,7 +1001,6 @@ mod tests {
         assert_eq!(info.leaf_minted_total, 3);
         assert_eq!(info.sha256_fingerprint_hex.len(), 64);
 
-        // Verify CaSigningMaterial zeroes key bytes on zeroize/drop.
         let mut kp = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).expect("kp");
         assert!(kp.serialized_der().iter().any(|&b| b != 0));
         kp.zeroize();
@@ -1036,13 +1017,11 @@ mod tests {
         })
         .expect("generate CA");
 
-        // Short leaf_validity (60s < 300s default margin) must still hit the cache!
         let k1 = ca.mint_or_get_leaf("api.example.com").expect("leaf 1");
         let k2 = ca.mint_or_get_leaf("api.example.com").expect("leaf 2");
         assert!(Arc::ptr_eq(&k1, &k2));
         assert_eq!(ca.ca_info().leaf_minted_total, 1);
 
-        // Leaf not_after must clamp to ca_not_after when leaf_validity > ca_validity.
         let clamped_ca = EphemeralMitmCa::generate(MitmCaConfig {
             ca_validity: Duration::from_secs(30),
             leaf_validity: Duration::from_secs(3600),
@@ -1055,7 +1034,6 @@ mod tests {
             .expect("clamped leaf");
         assert!(expires_at <= clamped_ca.inner.ca_not_after);
 
-        // add_custom_ca_der works with raw &[u8] from root_cert_der() without foreign types.
         let mut builder = UpstreamTlsConfig::builder();
         builder.root_policy(RootTrustPolicy::CustomOnly);
         builder.add_custom_ca_der(ca.root_cert_der());

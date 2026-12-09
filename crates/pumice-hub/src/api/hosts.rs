@@ -1,5 +1,3 @@
-//! Host enrollment, inspection, drain/undrain, and removal endpoints (`/v1/fleet/hosts`).
-
 use std::collections::BTreeMap;
 
 use axum::Extension;

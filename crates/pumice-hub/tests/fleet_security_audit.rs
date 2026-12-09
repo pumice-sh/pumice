@@ -3,11 +3,6 @@
     reason = "integration test crate defines top-level #[tokio::test] functions"
 )]
 
-//! Security audit regression suite for `pumice-hub`:
-//! - GitHub OIDC algorithm confusion (`none`, `HS256`) and JWKS amplification cooldown (200 & 5xx),
-//! - Hub reverse-proxy path smuggling, query injection, digest validation, and cross-org isolation,
-//! - `pumice-cas` merge_guard enforcement against host auto-execution surfaces and `.git`.
-
 use std::collections::BTreeMap;
 use std::fs;
 use std::net::SocketAddr;
@@ -314,7 +309,6 @@ async fn spawn_audit_host() -> (SocketAddr, AuditHostState, oneshot::Sender<()>)
 
 #[tokio::test]
 async fn oidc_rejects_alg_confusion_and_throttles_jwks_on_unknown_kid_and_outage() {
-    // Part A: outage (HTTP 500) still honors refresh cooldown so flood triggers only 1 JWKS fetch.
     let (jwks_addr, jwks_st, jwks_tx) = spawn_counting_jwks("k-live", true).await;
     let tmp = TempDir::new().unwrap();
     let cfg = HubConfig {
@@ -346,7 +340,6 @@ async fn oidc_rejects_alg_confusion_and_throttles_jwks_on_unknown_kid_and_outage
         .unwrap();
     });
 
-    // Rejects `alg: none`, `HS256`, and missing `kid` without touching JWKS.
     let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
     let alg_none = format!(
         "{}.{}.",
@@ -394,7 +387,6 @@ async fn oidc_rejects_alg_confusion_and_throttles_jwks_on_unknown_kid_and_outage
         "alg confusion / missing kid must not fetch JWKS"
     );
 
-    // Flood 5 unknown-kid requests while JWKS returns 500 -> only 1 JWKS fetch allowed.
     for _ in 0..5 {
         let ghost = sign_rs256("ghost-kid", "pumice-sh/pumice", 7);
         let (st, _) = send_http(hub_addr, "GET", "/v1/fleet/leases", Some(&ghost), None).await;
@@ -409,7 +401,6 @@ async fn oidc_rejects_alg_confusion_and_throttles_jwks_on_unknown_kid_and_outage
     let _ = hub_tx.send(());
     let _ = jwks_tx.send(());
 
-    // Part B: healthy JWKS 200 enforces cooldown on unknown kid, while valid kid still works.
     let (jwks_ok_addr, jwks_ok_st, jwks_ok_tx) = spawn_counting_jwks("k-valid", false).await;
     let tmp_ok = TempDir::new().unwrap();
     let cfg_ok = HubConfig {
@@ -505,7 +496,6 @@ async fn hub_proxy_blocks_path_smuggling_invalid_digest_operator_routes_and_cros
     assert_eq!(st, 201);
     assert_eq!(poll_once(&hub_state).await, 1);
 
-    // Mint isolated default-org (`tok_a`) and separate `org-b` (`tok_b`) developer tokens.
     let (st_a, tok_a_json) = send_http(
         hub_addr,
         "POST",
@@ -540,7 +530,6 @@ async fn hub_proxy_blocks_path_smuggling_invalid_digest_operator_routes_and_cros
     let lease_id = lease_json["lease"]["lease_id"].as_str().unwrap();
     let sandbox_id = lease_json["lease"]["sandbox_id"].as_str().unwrap();
 
-    // Valid allowlisted calls succeed.
     let valid_digest = "a".repeat(64);
     let (ok_run, _) = send_http(
         hub_addr,
@@ -561,7 +550,6 @@ async fn hub_proxy_blocks_path_smuggling_invalid_digest_operator_routes_and_cros
     .await;
     assert_eq!(ok_blob, 200);
 
-    // Every smuggling / cross-sandbox / operator / bad-digest / fragment vector is blocked.
     for (method, tail, expected) in [
         ("GET", "v1/sandboxes/%2e%2e/node/status", 403),
         ("GET", &format!("v1/sandboxes/./{sandbox_id}"), 403),
@@ -587,7 +575,6 @@ async fn hub_proxy_blocks_path_smuggling_invalid_digest_operator_routes_and_cros
         assert_eq!(code, expected, "unexpected status for {method} {tail}");
     }
 
-    // Cross-org isolation: org-b cannot touch org-a's lease or proxy.
     let (cross_proxy, _) = send_http(
         hub_addr,
         "POST",
@@ -651,7 +638,6 @@ fn cas_merge_guard_blocks_high_risk_surfaces_and_git_paths() {
         )
         .unwrap();
 
-    // High-risk workflow / editor / envrc changes are blocked under default options.
     let risky_branch = BranchName::parse("pr/risky").unwrap();
     let mut risky_entries = base_entries.clone();
     let ci_digest = store.objects().put_blob(b"name: evil\n").unwrap();
@@ -681,7 +667,6 @@ fn cas_merge_guard_blocks_high_risk_surfaces_and_git_paths() {
     );
     assert!(!host_dir.path().join(".github/workflows/ci.yml").exists());
 
-    // `.git/**` paths are unconditionally rejected even at CAS commit time.
     let git_branch = BranchName::parse("pr/git").unwrap();
     let mut git_entries = base_entries;
     let hook_digest = store.objects().put_blob(b"#!/bin/sh\necho pwn\n").unwrap();

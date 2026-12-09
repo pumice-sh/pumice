@@ -1,5 +1,3 @@
-//! Unit tests for `pumice sandbox` argument parsing, specs, and project config merging.
-
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -61,7 +59,6 @@ fn secret_placeholder_spec_parsing() {
     assert!(!file_spec.inject_query);
     assert_eq!(file_spec.placeholder, "pumice_tok_12345");
 
-    // Reject inline literal secrets and missing host allowlists.
     let _ = parse_secret_placeholder_spec("KEY=sk-live-secret@api.example.com").unwrap_err();
     let _ = parse_secret_placeholder_spec("KEY=env:HOST_KEY").unwrap_err();
     let _ = parse_secret_placeholder_spec("KEY=env:HOST_KEY@").unwrap_err();
@@ -150,7 +147,6 @@ fn tls_and_mitm_extension_validation() {
     assert_eq!(cfg.mitm_hosts, vec!["api.openai.com:443"]);
     assert_eq!(cfg.mitm_ca_guest_path, "/etc/ssl/pumice-mitm.crt");
 
-    // `--upstream-tls-host` requires `--upstream-tls-mode matched`.
     let bad_tls_host_no_mode = SandboxExtensionArgs {
         network: true,
         upstream_tls_hosts: vec!["api.openai.com".to_string()],
@@ -166,7 +162,6 @@ fn tls_and_mitm_extension_validation() {
     };
     let _ = bad_tls_host_all.to_network_config().unwrap_err();
 
-    // `--mitm-host` and `--mitm-ca-guest-path` require `--enable-mitm`.
     let bad_mitm_host = SandboxExtensionArgs {
         network: true,
         mitm_hosts: vec!["api.openai.com:443".to_string()],
@@ -209,7 +204,6 @@ fn update_network_args_disable_and_validation() {
         ProxyUpstreamTlsMode::MatchedHosts as i32
     );
 
-    // No flags at all must fail cleanly.
     let _ = UpdateNetworkArgs {
         sandbox_id: "sb-1".to_string(),
         ..Default::default()
@@ -217,7 +211,6 @@ fn update_network_args_disable_and_validation() {
     .to_network_config()
     .unwrap_err();
 
-    // Empty sandbox_id must fail cleanly.
     let _ = UpdateNetworkArgs {
         sandbox_id: "   ".to_string(),
         disable: true,
@@ -226,7 +219,6 @@ fn update_network_args_disable_and_validation() {
     .to_network_config()
     .unwrap_err();
 
-    // `--disable` conflicts with every policy/enable flag.
     let conflict_cases = [
         UpdateNetworkArgs {
             sandbox_id: "sb-1".to_string(),
@@ -287,7 +279,6 @@ fn update_network_args_disable_and_validation() {
         let _ = case.to_network_config().unwrap_err();
     }
 
-    // `--upstream-tls-mode matched` without `--upstream-tls-host` must fail cleanly.
     let missing_matched_hosts = UpdateNetworkArgs {
         sandbox_id: "sb-1".to_string(),
         upstream_tls_mode: Some(UpstreamTlsModeArg::Matched),
@@ -301,7 +292,6 @@ fn update_network_args_disable_and_validation() {
             .contains("--upstream-tls-host")
     );
 
-    // `resolve_and_validate_secrets` rejects reserved/duplicate names and resolves relative files.
     let dup_err = resolve_and_validate_secrets(&[
         parse_secret_placeholder_spec("K=env:A@api.openai.com").unwrap(),
         parse_secret_placeholder_spec("K=env:B@api.openai.com").unwrap(),
@@ -348,7 +338,6 @@ fn mount_shorthand_parsing_and_workspace_mapping() {
     let _ = parse_mount_spec("./repo:/src/../host").unwrap_err();
     let _ = parse_mount_spec("./repo:/src:rw:extra").unwrap_err();
 
-    // `.git` auto-detection maps `-v <dir>:/src` into `WorkspaceConfig`.
     let tmp = tempfile::tempdir().unwrap();
     std::fs::create_dir(tmp.path().join(".git")).unwrap();
     let ext = SandboxExtensionArgs {
@@ -360,7 +349,6 @@ fn mount_shorthand_parsing_and_workspace_mapping() {
     assert_eq!(ws.mount_path, "/src");
     assert!(ws.git_repo);
 
-    // Non-git directory keeps `git_repo = false` unless `--workspace-git` is passed.
     let tmp_nogit = tempfile::tempdir().unwrap();
     let ext_nogit = SandboxExtensionArgs {
         mount: Some(tmp_nogit.path().display().to_string()),
@@ -370,7 +358,6 @@ fn mount_shorthand_parsing_and_workspace_mapping() {
     assert_eq!(ws_nogit.mount_path, "");
     assert!(!ws_nogit.git_repo);
 
-    // Conflicting workspace flags must fail cleanly.
     let conflict = SandboxExtensionArgs {
         mount: Some("./repo:/src".to_string()),
         workspace_dir: Some(PathBuf::from("./other")),

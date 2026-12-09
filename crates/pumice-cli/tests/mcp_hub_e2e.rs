@@ -4,8 +4,6 @@
     reason = "integration test crate defines top-level #[tokio::test] functions"
 )]
 
-//! End-to-end tests for `pumice mcp --hub` fleet-leased MCP bridging and cleanup.
-
 use std::collections::BTreeMap;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -183,7 +181,6 @@ async fn setup_hub_with_host(
             .await;
     });
 
-    // Enroll host via HTTP API.
     let tcp = TcpStream::connect(hub_addr).await.unwrap();
     let (mut sender, conn) = hyper_client::handshake(TokioIo::new(tcp)).await.unwrap();
     tokio::spawn(async move {
@@ -271,7 +268,6 @@ async fn mcp_hub_attach_lease_id_does_not_release_on_eof() {
     let (host_url, host_st, stop_host) = spawn_mock_mcp_host().await;
     let (hub_url, store, stop_hub, _tmp) = setup_hub_with_host(&host_url).await;
 
-    // Pre-create a RUNNING lease with allow_mcp=true via Hub API.
     let addr_str = hub_url.trim_start_matches("http://");
     let mut stream = TcpStream::connect(addr_str).await.unwrap();
     let payload = serde_json::to_vec(&json!({

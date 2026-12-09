@@ -24,7 +24,6 @@ pub fn bootstrap_rootfs() -> io::Result<()> {
     // Ensure mount propagation is private so pivot_root is always permitted.
     let _ = mount_raw(None, "/", None, libc::MS_REC | libc::MS_PRIVATE, None);
 
-    // 1. Mount core pseudo-filesystems.
     mount_ignore_ebusy(
         Some("devtmpfs"),
         "/dev",
@@ -55,10 +54,8 @@ pub fn bootstrap_rootfs() -> io::Result<()> {
         None,
     )?;
 
-    // 2. Mount RAM-backed tmpfs for overlay upper/work layers.
     let layout = prepare_overlay_dirs()?;
 
-    // 3. Mount overlayfs combining RO DAX rootfs with tmpfs upper/work.
     let overlay_opts = format_overlay_opts(&layout.upper, &layout.work);
     mount_raw(
         Some("overlay"),
@@ -68,7 +65,6 @@ pub fn bootstrap_rootfs() -> io::Result<()> {
         Some(&overlay_opts),
     )?;
 
-    // 4. Move pseudo-filesystems into merged root before pivoting.
     for sub in ["dev", "proc", "sys"] {
         let src = format!("/{sub}");
         let dst = layout.merged.join(sub);
@@ -82,7 +78,6 @@ pub fn bootstrap_rootfs() -> io::Result<()> {
         )?;
     }
 
-    // 5. Pivot root into merged overlay and detach old root.
     let old_root = layout.merged.join(".oldroot");
     ensure_dir_path(&old_root, 0o700)?;
 
@@ -93,7 +88,6 @@ pub fn bootstrap_rootfs() -> io::Result<()> {
     umount_detach("/.oldroot")?;
     let _ = fs::remove_dir("/.oldroot");
 
-    // 6. Runtime environment polish: /tmp, baked image ENV/WORKDIR, defaults, hostname, loopback.
     ensure_dir("/tmp", 0o1777)?;
     let _ = fs::set_permissions("/tmp", fs::Permissions::from_mode(0o1777));
     load_image_env(Path::new("/etc/pumice/env"));
@@ -141,8 +135,6 @@ fn prepare_overlay_dirs() -> io::Result<OverlayLayout> {
         ensure_dir_path(&upper, 0o755)?;
         ensure_dir_path(&work, 0o755)?;
 
-        // Prefer /mnt/merged when pre-created on RO rootfs; otherwise use a sibling
-        // directory under /mnt/rw (non-overlapping with upper/work).
         let merged =
             if Path::new("/mnt/merged").is_dir() || ensure_dir("/mnt/merged", 0o755).is_ok() {
                 PathBuf::from("/mnt/merged")
@@ -157,7 +149,6 @@ fn prepare_overlay_dirs() -> io::Result<OverlayLayout> {
             merged,
         })
     } else {
-        // Fallback when RO rootfs has /mnt but not /mnt/rw.
         mount_rw_tmpfs("/mnt")?;
         let upper = PathBuf::from("/mnt/rw/upper");
         let work = PathBuf::from("/mnt/rw/work");
@@ -343,7 +334,6 @@ fn set_hostname(name: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// Bring up `lo` (`127.0.0.1/8`) so pre-warmed localhost databases/services work out of the box.
 fn bring_up_loopback() -> io::Result<()> {
     // SAFETY: standard AF_INET SOCK_DGRAM socket for SIOC* ioctls.
     let sock = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0) };
@@ -359,7 +349,6 @@ fn bring_up_loopback() -> io::Result<()> {
             ptr::copy_nonoverlapping(c"lo".as_ptr(), ifr.ifr_name.as_mut_ptr(), 3);
         }
 
-        // Set 127.0.0.1 address.
         let addr = libc::sockaddr_in {
             sin_family: u16::try_from(libc::AF_INET).unwrap_or(2),
             sin_port: 0,
@@ -385,7 +374,6 @@ fn bring_up_loopback() -> io::Result<()> {
             }
         }
 
-        // Set 255.0.0.0 netmask.
         let mask = libc::sockaddr_in {
             sin_family: u16::try_from(libc::AF_INET).unwrap_or(2),
             sin_port: 0,
@@ -411,7 +399,6 @@ fn bring_up_loopback() -> io::Result<()> {
             }
         }
 
-        // Bring interface UP.
         // SAFETY: SIOCGIFFLAGS / SIOCSIFFLAGS on valid ifreq for "lo".
         unsafe {
             if libc::ioctl(

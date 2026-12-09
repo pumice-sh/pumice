@@ -63,11 +63,8 @@ impl WorkspaceStore {
         let limits = CasLimits::default();
         let git_policy = GitDirPolicy::Protect;
 
-        // Validate complete tree first (including forward-referenced symlink chains, depth, .git).
         validate_complete_tree(&entries, &limits, git_policy)?;
 
-        // Hold shared store lock across blob-existence checks, tree/commit writes, and ref update
-        // so concurrent GC cannot prune referenced blobs mid-commit.
         let _lock = self.objects().lock_shared()?;
 
         let mut validator = VirtualTreeValidator::new();
@@ -234,7 +231,6 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, CasError::UnsafePath(_)));
 
-        // Forged file size in FlatEntry must be rejected against actual stored blob length.
         let payload = b"actual-16-bytes!";
         let digest = Digest::from_bytes(payload);
         store.put_verified_blob(digest, payload).expect("put blob");
@@ -268,7 +264,7 @@ mod tests {
 
         let d = Digest::from_bytes(b"shared-bytes");
         assert!(!store.objects().has_blob(d), "scan must not mutate store");
-        assert_eq!(entries.len(), 3); // sub dir + 2 files
+        assert_eq!(entries.len(), 3);
         assert_eq!(blob_paths.len(), 1);
         assert!(blob_paths.contains_key(&d));
     }

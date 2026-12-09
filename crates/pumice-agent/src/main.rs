@@ -102,7 +102,6 @@ fn main() {
         && let Err(e) = init::bootstrap_rootfs()
     {
         eprintln!("pumice-agent: rootfs init failed: {e}");
-        // PID 1 exiting panics the kernel; print and hang or exit cleanly if requested.
         std::process::exit(1);
     }
 
@@ -120,7 +119,6 @@ fn main() {
 }
 
 fn run_agent(cfg: &Config, is_pid1: bool) -> io::Result<()> {
-    // Ignore SIGPIPE so broken pipes/sockets return EPIPE instead of killing the agent.
     // SAFETY: standard POSIX signal ignore.
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_IGN);
@@ -170,7 +168,6 @@ fn run_agent(cfg: &Config, is_pid1: bool) -> io::Result<()> {
     let mut ctrl_want_out = false;
     let mut data_want_out = false;
 
-    // Announce readiness on Port 0 with initial epoch_id = 0, req_id = 0.
     let ready = AgentReady {
         protocol_version: u32::from(PROTOCOL_VERSION),
         pid: std::process::id(),
@@ -200,7 +197,6 @@ fn run_agent(cfg: &Config, is_pid1: bool) -> io::Result<()> {
     let mut events = [libc::epoll_event { events: 0, u64: 0 }; 64];
 
     loop {
-        // Update EPOLLOUT registrations only when needed.
         sync_epoll_out(ep_raw, ctrl_raw, ctrl.has_pending_tx(), &mut ctrl_want_out);
         sync_epoll_out(ep_raw, data_raw, data.has_pending_tx(), &mut data_want_out);
 
@@ -235,7 +231,6 @@ fn run_agent(cfg: &Config, is_pid1: bool) -> io::Result<()> {
 
         let count = usize::try_from(n).unwrap_or(0);
 
-        // Phase 1: Always service Port 0 (control) FIRST so Port 1 can never head-of-line block it.
         for ev in &events[..count] {
             let fd = RawFd::try_from(ev.u64).unwrap_or(-1);
             if fd == ctrl_raw {
@@ -271,7 +266,6 @@ fn run_agent(cfg: &Config, is_pid1: bool) -> io::Result<()> {
             }
         }
 
-        // Phase 2: Service SIGCHLD (reap all children), Port 1 (data), child pipes, and tunnels.
         for ev in &events[..count] {
             let fd = RawFd::try_from(ev.u64).unwrap_or(-1);
             if fd == ctrl_raw {
@@ -319,14 +313,12 @@ fn run_agent(cfg: &Config, is_pid1: bool) -> io::Result<()> {
             }
         }
 
-        // Phase 3: Pump incremental outbound CopyFromSandbox chunks and flush queues.
         copy_mgr.pump_outbound(&mut ctrl, &mut data);
         let _ = ctrl.flush_tx();
         let _ = data.flush_tx();
         exec_mgr.maybe_resume_pipes(ep_raw, &data);
         tunnel_mgr.maybe_resume_tunnels(ep_raw, &data);
 
-        // In host-test mode (--no-init / non-PID-1), exit cleanly when the control peer closes.
         if !is_pid1 && ctrl.peer_eof() {
             break;
         }

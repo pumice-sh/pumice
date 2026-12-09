@@ -1,10 +1,3 @@
-//! Integration and live `/dev/kvm` E2E tests for Wave 2 Track C:
-//! - Persistent disk quota exhaustion (`ENOSPC`) cleanly fails guest writes without crashing the
-//!   VM or corrupting host disk state
-//! - Hardened `CreateCheckpoint` with an attached persistent disk (strict open-FD rejection vs
-//!   best-effort mode, and clean unmount/re-mount when FDs close)
-//! - Host cgroup v2 diagnostics and graceful degradation under restricted delegation
-
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -159,7 +152,6 @@ mod tests {
             .sandbox
             .unwrap();
 
-        // 1. Write an anchor file prior to quota exhaustion.
         let (out, err, code) = run_command_collect(
             &mut client,
             RunCommandRequest {
@@ -177,8 +169,6 @@ mod tests {
         assert_eq!(code, 0, "out={out} err={err}");
         assert_eq!(out.trim(), "before-enospc-v1");
 
-        // 2. Exhaust the 8 MiB ext4 filesystem inside the guest until ENOSPC (fill bulk + 4 KiB
-        //    tail blocks so zero free blocks remain).
         let (fill_out, fill_err, fill_code) = run_command_collect(
             &mut client,
             RunCommandRequest {
@@ -204,7 +194,6 @@ mod tests {
             "expected ENOSPC diagnostic, got: {combined_fill}"
         );
 
-        // 3. Subsequent write while full also fails cleanly with ENOSPC without crashing the VM.
         let (extra_out, extra_err, extra_code) = run_command_collect(
             &mut client,
             RunCommandRequest {
@@ -225,7 +214,6 @@ mod tests {
             "expected ENOSPC on overflow write: out={extra_out} err={extra_err}"
         );
 
-        // VM must still be READY and anchor file intact.
         let sb1_status = client
             .get_sandbox(GetSandboxRequest {
                 sandbox_id: sb1.id.clone(),
@@ -237,7 +225,6 @@ mod tests {
             .unwrap();
         assert_eq!(sb1_status.state, SandboxState::Ready as i32);
 
-        // 4. Reclaim space and verify recovery writes succeed.
         let (rec_out, rec_err, rec_code) = run_command_collect(
             &mut client,
             RunCommandRequest {
@@ -268,7 +255,6 @@ mod tests {
             .await
             .unwrap();
 
-        // 5. Verify host disk accounting and re-attach RO to prove zero host disk corruption.
         let disk_info = client
             .get_disk(GetDiskRequest {
                 disk_id: "enospc-disk".into(),
@@ -370,7 +356,6 @@ mod tests {
             .sandbox
             .unwrap();
 
-        // Write baseline file and spawn a background holder keeping an open FD on `/data/held.lock`.
         let (prep_out, prep_err, prep_code) = run_command_collect(
             &mut client,
             RunCommandRequest {
@@ -391,8 +376,6 @@ mod tests {
         let holder_pid: u32 = prep_out.trim().parse().expect("valid holder pid");
         assert!(holder_pid > 0);
 
-        // 1. Strict mode (default) must reject CreateCheckpoint with FailedPrecondition because of
-        //    the open FD preventing clean unmount, leaving sandbox READY and /data intact.
         let strict_err = client
             .create_checkpoint(CreateCheckpointRequest {
                 sandbox_id: sb1.id.clone(),
@@ -421,7 +404,6 @@ mod tests {
             .unwrap();
         assert_eq!(sb1_after_strict.state, SandboxState::Ready as i32);
 
-        // 2. Best-effort mode (via label override or daemon policy) proceeds despite busy mount.
         let mut best_effort_labels = HashMap::new();
         best_effort_labels.insert(
             LABEL_DISK_CHECKPOINT_MODE.to_string(),
@@ -440,7 +422,6 @@ mod tests {
             .unwrap();
         assert_eq!(cp_best.name, "cp-best-effort");
 
-        // Also test daemon-wide BestEffort policy toggle while FD is still open.
         mgr.disks()
             .set_checkpoint_mode(DiskCheckpointMode::BestEffort);
         let cp_best_global = client
@@ -456,8 +437,6 @@ mod tests {
             .unwrap();
         assert_eq!(cp_best_global.name, "cp-best-effort-global");
 
-        // 3. Switch back to Strict mode, close the open FD, and verify CreateCheckpoint succeeds
-        //    and re-mounts `/data` cleanly.
         mgr.disks().set_checkpoint_mode(DiskCheckpointMode::Strict);
         let (_k_out, k_err, k_code) = run_command_collect(
             &mut client,
@@ -511,9 +490,6 @@ mod tests {
             .await
             .unwrap();
 
-        // Fork from the clean disk checkpoint to a space-containing mount path, verify `cwd`
-        // holders also block strict checkpointing (verifying `/proc/mounts` `\040` escaping),
-        // then kill the holder and verify clean checkpointing succeeds.
         let sb_fork = client
             .fork_sandbox(ForkSandboxRequest {
                 checkpoint_id: cp_clean.id,
@@ -689,7 +665,6 @@ mod tests {
                 fs::read_to_string(cg_dir_1.join("cpu.max")).unwrap(),
                 "100000 100000\n"
             );
-            // 256 MiB guest + 128 MiB base + 32 MiB (1/8) = 416 MiB
             assert_eq!(
                 fs::read_to_string(cg_dir_1.join("memory.max")).unwrap(),
                 format!("{}\n", 416_u64 * 1024 * 1024)
@@ -701,7 +676,6 @@ mod tests {
                 cg_dir_1.display()
             );
 
-            // Second sandbox must sit directly under the same delegation root (no `pumice-daemon` nesting).
             let sb2 = client
                 .create_sandbox(CreateSandboxRequest {
                     name: "cgroup-check-2".into(),

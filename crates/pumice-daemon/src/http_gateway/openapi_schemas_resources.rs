@@ -1,5 +1,3 @@
-//! OpenAPI 3.1.0 schemas for endpoints, checkpoints, PTY sessions, disks, and workspaces.
-
 use serde_json::{Map, Value, json};
 
 use super::openapi::{

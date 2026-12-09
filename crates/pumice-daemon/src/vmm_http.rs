@@ -1,6 +1,3 @@
-//! Minimal async HTTP/1.1 client over a Unix domain socket for Firecracker's local API server,
-//! supporting both one-shot requests and persistent HTTP/1.1 keep-alive connections (`VmmApiClient`).
-
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
@@ -42,11 +39,8 @@ impl KeepAliveConn {
     }
 }
 
-/// Failure classification for a single HTTP/1.1 keep-alive round-trip.
 enum RoundTripError {
-    /// Cached keep-alive socket was closed by peer before responding; safe to reconnect once.
     StaleConnection(anyhow::Error),
-    /// Hard protocol or I/O failure on an active exchange; must not be retried automatically.
     Fatal(anyhow::Error),
 }
 
@@ -120,7 +114,6 @@ async fn read_chunked_body(
     let mut decoded = Vec::new();
 
     loop {
-        // Read chunk-size line terminated by CRLF.
         let line_end = loop {
             if let Some(rel) = conn.read_buf[cursor..]
                 .windows(2)
@@ -158,7 +151,6 @@ async fn read_chunked_body(
         cursor = line_end + 2;
 
         if chunk_size == 0 {
-            // Consume optional trailer headers followed by terminating CRLF.
             loop {
                 let tail = &conn.read_buf[cursor..];
                 if tail.len() >= 2 && &tail[..2] == b"\r\n" {
@@ -563,7 +555,6 @@ mod tests {
         let listener = UnixListener::bind(&sock).unwrap();
 
         let srv = tokio::spawn(async move {
-            // Connection 1: 204 No Content on keep-alive socket (never closed by server first).
             let (mut conn1, _) = listener.accept().await.unwrap();
             let mut buf = [0u8; 2048];
             let _ = conn1.read(&mut buf).await.unwrap();
@@ -572,7 +563,6 @@ mod tests {
                 .await
                 .unwrap();
 
-            // Connection 2: 200 OK with Content-Length on keep-alive socket.
             let (mut conn2, _) = listener.accept().await.unwrap();
             let _ = conn2.read(&mut buf).await.unwrap();
             let body = r#"{"ok":true}"#;
@@ -582,7 +572,6 @@ mod tests {
             );
             conn2.write_all(resp.as_bytes()).await.unwrap();
 
-            // Wait for client to close both connections (proving client didn't block on EOF).
             let _ = conn1.read(&mut buf).await;
             let _ = conn2.read(&mut buf).await;
         });
@@ -616,8 +605,6 @@ mod tests {
         let listener = UnixListener::bind(&sock).unwrap();
 
         let srv = tokio::spawn(async move {
-            // Accept #1: serve TWO sequential requests on the SAME persistent UDS connection,
-            // then close the socket after the second response.
             let (mut conn1, _) = listener.accept().await.unwrap();
             let mut buf = [0u8; 4096];
 
@@ -642,10 +629,8 @@ mod tests {
                 body2.len()
             );
             conn1.write_all(resp2.as_bytes()).await.unwrap();
-            // Simulate server closing the idle keep-alive socket unexpectedly after req #2.
             drop(conn1);
 
-            // Accept #2: client must transparently reconnect once and complete req #3.
             let (mut conn2, _) = listener.accept().await.unwrap();
             let n3 = conn2.read(&mut buf).await.unwrap();
             let req3 = String::from_utf8_lossy(&buf[..n3]);
@@ -682,7 +667,6 @@ mod tests {
         assert_eq!(rb1.epoch_id, 1);
         assert_eq!(rb1.dirty_pages_discarded, 16);
 
-        // Give the server task a moment to drop `conn1` so the next request hits a stale socket.
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
 
         let rb2: VmmRollbackResponse = client
@@ -719,14 +703,12 @@ mod tests {
                     .contains("GET /chunked HTTP/1.1")
             );
 
-            // Send chunked response with chunk extension + trailer in fragmented writes.
             let chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n5;ext=1\r\nhello\r\n7\r\n world!\r\n0\r\nX-Trailer: ok\r\n\r\n";
             for piece in chunked.chunks(7) {
                 conn.write_all(piece).await.unwrap();
                 tokio::task::yield_now().await;
             }
 
-            // Second request must reuse the SAME keep-alive connection.
             let n2 = conn.read(&mut buf).await.unwrap();
             assert!(
                 std::str::from_utf8(&buf[..n2])
@@ -766,7 +748,6 @@ mod tests {
             let (mut conn, _) = listener.accept().await.unwrap();
             let mut buf = [0u8; 2048];
 
-            // 1. Large (>64 KiB) body to exercise buffer trimming.
             let _ = conn.read(&mut buf).await.unwrap();
             let hdr = format!(
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n",
@@ -775,7 +756,6 @@ mod tests {
             conn.write_all(hdr.as_bytes()).await.unwrap();
             conn.write_all(&large_body).await.unwrap();
 
-            // 2. Four concurrent requests serialized onto the same keep-alive socket.
             for idx in 0..4usize {
                 let n = conn.read(&mut buf).await.unwrap();
                 assert!(n > 0);
@@ -787,7 +767,6 @@ mod tests {
                 conn.write_all(resp.as_bytes()).await.unwrap();
             }
 
-            // 3. Oversized Content-Length must be rejected cleanly without panicking.
             let _ = conn.read(&mut buf).await.unwrap();
             conn.write_all(
                 b"HTTP/1.1 200 OK\r\nContent-Length: 999999999999\r\nConnection: close\r\n\r\n",

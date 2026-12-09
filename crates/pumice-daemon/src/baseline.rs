@@ -143,8 +143,6 @@ struct StoreInner {
 }
 
 impl StoreInner {
-    /// Recompute `child_count` and authoritative `depth` across all loaded records, defending
-    /// against orphaned parents or corrupted on-disk parent cycles.
     fn rebuild_tree_metadata(&mut self) {
         for rec in self.records.values_mut() {
             rec.ref_count = 0;
@@ -215,9 +213,6 @@ impl StoreInner {
         }
     }
 
-    /// Collect all checkpoint IDs in the subtree rooted at `root_id` in post-order
-    /// (deepest descendants first, `root_id` last). Returns an empty `Vec` if `root_id` does not
-    /// exist in the store.
     fn collect_subtree_postorder(&self, root_id: &str) -> Vec<String> {
         if !self.records.contains_key(root_id) {
             return Vec::new();
@@ -238,7 +233,6 @@ impl StoreInner {
 
         let mut visited: HashSet<String> = HashSet::new();
         let mut order: Vec<String> = Vec::new();
-        // Iterative DFS emitting nodes in post-order (children before parent).
         let mut stack: Vec<(String, bool)> = vec![(root_id.to_string(), false)];
         while let Some((node, expanded)) = stack.pop() {
             if expanded {
@@ -260,7 +254,6 @@ impl StoreInner {
         order
     }
 
-    /// Collect the set of checkpoint IDs in the subtree rooted at (and including) `root_id`.
     fn collect_subtree_set(&self, root_id: &str) -> HashSet<String> {
         if !self.records.contains_key(root_id) {
             return HashSet::new();
@@ -762,7 +755,6 @@ mod tests {
         let acquired = store.acquire_ref("cp-1").unwrap();
         assert_eq!(acquired.ref_count, 1);
 
-        // Must fail while ref_count > 0, even when force=true.
         assert!(matches!(
             store.remove("cp-1", false),
             Err(CheckpointError::InUse { ref_count: 1, .. })
@@ -791,17 +783,14 @@ mod tests {
         };
         assert_eq!(store.get_baseline(&key).unwrap().id, "cp-c0");
 
-        // Reopen from disk preserves baseline mapping.
         let reopened = CheckpointStore::open(dir).unwrap();
         assert_eq!(reopened.get_baseline(&key).unwrap().id, "cp-c0");
 
-        // Reject non-forced removal of active C0.
         assert!(matches!(
             reopened.remove("cp-c0", false),
             Err(CheckpointError::ActiveBaseline(_))
         ));
 
-        // Forced removal succeeds when ref_count == 0.
         reopened.remove("cp-c0", true).unwrap();
         assert!(reopened.get_baseline(&key).is_none());
     }
@@ -812,7 +801,6 @@ mod tests {
         let dir = tmp.path().join("checkpoints");
         let store = CheckpointStore::open(dir.clone()).unwrap();
 
-        // Build C0 -> C1 -> C2 and sibling C0 -> C1b.
         let c0 = write_dummy_checkpoint_with_parent(&store, "cp-c0", "", true);
         let c1 = write_dummy_checkpoint_with_parent(&store, "cp-c1", "cp-c0", false);
         let c1b = write_dummy_checkpoint_with_parent(&store, "cp-c1b", "cp-c0", false);
@@ -823,12 +811,10 @@ mod tests {
         assert_eq!(c1b.depth, 1);
         assert_eq!(c2.depth, 2);
 
-        // Verify child_count propagation.
         assert_eq!(store.get("cp-c0").unwrap().child_count, 2);
         assert_eq!(store.get("cp-c1").unwrap().child_count, 1);
         assert_eq!(store.get("cp-c2").unwrap().child_count, 0);
 
-        // Acquire a live sandbox ref on C2 -> propagates descendant_ref_count up to C1 and C0.
         let c2_ref = store.acquire_ref("cp-c2").unwrap();
         assert_eq!(c2_ref.ref_count, 1);
         assert_eq!(store.get("cp-c1").unwrap().ref_count, 0);
@@ -836,13 +822,11 @@ mod tests {
         assert_eq!(store.get("cp-c0").unwrap().ref_count, 0);
         assert_eq!(store.get("cp-c0").unwrap().descendant_ref_count, 1);
 
-        // Non-recursive removal of parent C1 fails with HasChildren even with force=true.
         assert!(matches!(
             store.remove("cp-c1", true),
             Err(CheckpointError::HasChildren { child_count: 1, .. })
         ));
 
-        // Recursive removal of C1 or C0 MUST fail atomically while C2 has a live sandbox!
         assert!(matches!(
             store.remove_with_options(
                 "cp-c1",
@@ -869,13 +853,11 @@ mod tests {
                 ..
             })
         ));
-        // Nothing was deleted on failed recursive removal.
         assert!(store.get("cp-c0").is_some());
         assert!(store.get("cp-c1").is_some());
         assert!(store.get("cp-c1b").is_some());
         assert!(store.get("cp-c2").is_some());
 
-        // Filtering by parent_checkpoint_id and ancestor_checkpoint_id.
         let direct_c0_children = store.list_filtered(&HashMap::new(), "cp-c0", "");
         let direct_ids: Vec<&str> = direct_c0_children.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(direct_ids, vec!["cp-c1", "cp-c1b"]);
@@ -884,14 +866,12 @@ mod tests {
         let c1_sub_ids: Vec<&str> = c1_subtree.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(c1_sub_ids, vec!["cp-c1", "cp-c2"]);
 
-        // Release C2 ref (and double-release should be a safe no-op without underflowing).
         store.release_ref("cp-c2");
         store.release_ref("cp-c2");
         assert_eq!(store.get("cp-c2").unwrap().ref_count, 0);
         assert_eq!(store.get("cp-c1").unwrap().descendant_ref_count, 0);
         assert_eq!(store.get("cp-c0").unwrap().descendant_ref_count, 0);
 
-        // Reopen from disk preserves parent_checkpoint_id, depth, and child_count.
         let reopened = CheckpointStore::open(dir).unwrap();
         assert_eq!(reopened.get("cp-c0").unwrap().child_count, 2);
         assert_eq!(reopened.get("cp-c1").unwrap().parent_checkpoint_id, "cp-c0");
@@ -899,7 +879,6 @@ mod tests {
         assert_eq!(reopened.get("cp-c2").unwrap().parent_checkpoint_id, "cp-c1");
         assert_eq!(reopened.get("cp-c2").unwrap().depth, 2);
 
-        // Recursive remove of C1 removes [cp-c2, cp-c1] and decrements C0.child_count to 1.
         let removed_c1 = reopened
             .remove_with_options(
                 "cp-c1",
@@ -912,8 +891,6 @@ mod tests {
         assert_eq!(removed_c1, vec!["cp-c2", "cp-c1"]);
         assert_eq!(reopened.get("cp-c0").unwrap().child_count, 1);
 
-        // Recursive remove of active baseline C0 without force fails with ActiveBaseline,
-        // leaving C1b intact.
         assert!(matches!(
             reopened.remove_with_options(
                 "cp-c0",
@@ -926,7 +903,6 @@ mod tests {
         ));
         assert!(reopened.get("cp-c1b").is_some());
 
-        // Recursive remove of C0 with force=true removes [cp-c1b, cp-c0].
         let removed_c0 = reopened
             .remove_with_options(
                 "cp-c0",
@@ -1009,18 +985,14 @@ mod tests {
             descendant_ref_count: 0,
         };
 
-        // Missing parent must fail without creating an orphan directory.
         let _ = store
             .insert(make_rec("cp-missing-parent", "cp-nope"))
             .unwrap_err();
         assert!(!root.join("cp-missing-parent").exists());
 
-        // Self-parent must fail without creating an orphan directory.
         let _ = store.insert(make_rec("cp-self", "cp-self")).unwrap_err();
         assert!(!root.join("cp-self").exists());
 
-        // Invalid / path-traversal IDs must be rejected by both `prepare_checkpoint_paths` and
-        // `insert`.
         for bad_id in ["", ".", "..", "../escape", "a/b", "a\\b"] {
             let _ = store.prepare_checkpoint_paths(bad_id).unwrap_err();
             let _ = store.insert(make_rec(bad_id, "")).unwrap_err();
@@ -1070,7 +1042,6 @@ mod tests {
             fs::write(dir.join("meta.json"), serde_json::to_vec(&rec).unwrap()).unwrap();
         };
 
-        // 2-node parent cycle A <-> B plus missing-parent node.
         write_raw("cp-a", "cp-b");
         write_raw("cp-b", "cp-a");
         write_raw("cp-orphan", "cp-gone");
@@ -1080,7 +1051,6 @@ mod tests {
         assert_eq!(store.get("cp-a").unwrap().child_count, 1);
         assert_eq!(store.get("cp-b").unwrap().child_count, 1);
 
-        // acquire_ref / release_ref must terminate cleanly on a cycle and preserve counts.
         let _ = store.acquire_ref("cp-a").unwrap();
         assert_eq!(store.get("cp-a").unwrap().ref_count, 1);
         assert_eq!(store.get("cp-b").unwrap().descendant_ref_count, 1);
@@ -1098,7 +1068,6 @@ mod tests {
         assert_eq!(store.get("cp-a").unwrap().ref_count, 0);
         assert_eq!(store.get("cp-b").unwrap().descendant_ref_count, 0);
 
-        // Recursive remove cleans up the entire cycle safely.
         let removed = store
             .remove_with_options(
                 "cp-a",
@@ -1133,7 +1102,6 @@ mod tests {
                     write_dummy_checkpoint_with_parent(&st, &c2, &c1, false);
 
                     let _ = st.acquire_ref(&c2).unwrap();
-                    // Subtree removal of c1 MUST fail while c2 has a live ref.
                     assert!(matches!(
                         st.remove_with_options(
                             &c1,

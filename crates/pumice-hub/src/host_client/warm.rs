@@ -1,5 +1,3 @@
-//! Warmup and `CacheKey` refresh host HTTP helpers for [`HostHttpClient`].
-
 use std::collections::BTreeMap;
 use std::time::Duration;
 

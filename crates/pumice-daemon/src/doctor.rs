@@ -20,7 +20,6 @@ pub const PMEM_ALIGNMENT_BYTES: u64 = 2 * 1024 * 1024;
 /// Required 4 KiB filesystem block size for `FS_DAX` on x86_64 (`PAGE_SIZE`).
 pub const DAX_BLOCK_SIZE_BYTES: u32 = 4096;
 
-/// EROFS on-disk superblock constants (`fs/erofs/erofs_fs.h`).
 const EROFS_SUPER_OFFSET: usize = 1024;
 const EROFS_SUPER_MAGIC_LE: [u8; 4] = [0xe2, 0xe1, 0xf5, 0xe0];
 #[cfg(test)]
@@ -30,7 +29,6 @@ const EROFS_FEATURE_INCOMPAT_OFFSET: usize = EROFS_SUPER_OFFSET + 80;
 #[cfg(test)]
 const EROFS_FEATURE_INCOMPAT_CHUNKED_FILE: u32 = 0x04;
 
-/// ext4 on-disk superblock constants (`fs/ext4/ext4.h`).
 const EXT4_SUPER_OFFSET: usize = 1024;
 const EXT4_MAGIC_OFFSET: usize = EXT4_SUPER_OFFSET + 0x38;
 const EXT4_SUPER_MAGIC_LE: [u8; 2] = [0x53, 0xef];
@@ -130,9 +128,7 @@ pub const DEFAULT_KERNEL_CMDLINE: &str = "console=ttyS0 reboot=k panic=1 pci=off
                                           ro rootflags=dax init=/sbin/pumice-agent quiet \
                                           cryptomgr.notests=1";
 
-/// Linux `KVM_GET_API_VERSION` ioctl number (`_IO(0xAE, 0x00)`).
 const KVM_GET_API_VERSION_IOCTL: libc::Ioctl = 0xAE00;
-/// Linux `KVM_CREATE_VM` ioctl number (`_IO(0xAE, 0x01)`).
 const KVM_CREATE_VM_IOCTL: libc::Ioctl = 0xAE01;
 
 /// Optional OCI image metadata baked into `manifest.json` by `pumice image import`.
@@ -407,8 +403,6 @@ pub fn verify_assets_with_fs(assets_dir: &Path, mode: RootfsFsMode) -> Result<Ve
         verify_kernel_config_for_erofs(assets_dir, cfg_name)?;
     }
 
-    // Validate any declared or co-located secondary rootfs image (e.g. `rootfs.erofs` alongside
-    // `rootfs.ext4`) whenever present on disk so corrupt secondary assets fail `doctor` early.
     verify_secondary_rootfs_entries(assets_dir, &manifest, &selection.filename)?;
     let selected_fs = selection.fs;
 
@@ -882,7 +876,6 @@ mod tests {
         assert_eq!(verified.asset_version, "test-v1");
         assert_eq!(verified.manifest_digest.len(), 64);
 
-        // Corrupt rootfs digest -> fails.
         let mut corrupted = vec![0u8; 2 * 1024 * 1024];
         corrupted[0] = 0xAA;
         fs::write(&rootfs, corrupted).unwrap();
@@ -1009,7 +1002,6 @@ mod tests {
         assert!(erofs_v.kernel_cmdline.contains("rootfstype=erofs"));
         assert_ne!(auto_v.manifest_digest, erofs_v.manifest_digest);
 
-        // Corrupt EROFS superblock even while Auto selects ext4 -> doctor still catches it.
         write_erofs_fixture(
             &erofs,
             2 * 1024 * 1024,
@@ -1034,7 +1026,6 @@ mod tests {
         let err = verify_assets_with_fs(tmp.path(), RootfsFsMode::Auto).unwrap_err();
         assert!(err.to_string().contains("compression"), "err={err}");
 
-        // Reject missing CHUNKED_FILE flag.
         write_erofs_fixture(&erofs, 2 * 1024 * 1024, 12, 0);
         let err_chunk = validate_erofs_dax_superblock(&erofs).unwrap_err();
         assert!(
@@ -1042,7 +1033,6 @@ mod tests {
             "err={err_chunk}"
         );
 
-        // Reject non-4KiB block size.
         write_erofs_fixture(
             &erofs,
             2 * 1024 * 1024,
@@ -1078,7 +1068,6 @@ mod tests {
         let erofs_path = tmp.path().join("rootfs.erofs");
 
         fs::write(&kernel, b"fake-vmlinux-bytes").unwrap();
-        // Write an EROFS superblock into `rootfs.ext4` -> Ext4 verification must reject it.
         write_erofs_fixture(
             &ext4_path,
             2 * 1024 * 1024,
@@ -1101,7 +1090,6 @@ mod tests {
             "err={mismatch_err}"
         );
 
-        // EROFS-only manifest with `CONFIG_EROFS_FS=m` (not built-in `=y`) must fail.
         fs::remove_file(&ext4_path).unwrap();
         write_erofs_fixture(
             &erofs_path,
@@ -1127,7 +1115,6 @@ mod tests {
             "err={kcfg_err}"
         );
 
-        // Fixing vmlinux.config makes both Auto and Erofs succeed on EROFS-only manifests.
         fs::write(&kconfig, "CONFIG_EROFS_FS=y\nCONFIG_FS_DAX=y\n").unwrap();
         let verified_auto = verify_assets_with_fs(tmp.path(), RootfsFsMode::Auto).unwrap();
         assert_eq!(

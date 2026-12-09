@@ -271,7 +271,6 @@ pub(crate) fn create_symlink_nofollow(
     max_depth: usize,
     git_policy: GitDirPolicy,
 ) -> Result<()> {
-    // Reject any symlink in ancestor components; handle leaf symlink explicitly below.
     ensure_no_symlink_components(canonical_root, rel, LeafSymlinkCheck::Allow)?;
     let parent_dir = match rel.parent() {
         Some(parent) => create_dir_chain_no_symlinks(canonical_root, &parent)?,
@@ -1046,7 +1045,6 @@ mod tests {
 
         let canonical_root = canonicalize_root(&root).expect("canonical");
 
-        // Normal read works.
         let mut f =
             open_file_nofollow_read(&canonical_root, &RelPath::parse("sub/ok.txt").expect("rel"))
                 .expect("read ok.txt");
@@ -1054,7 +1052,6 @@ mod tests {
         f.read_to_string(&mut content).expect("read string");
         assert_eq!(content, "ok");
 
-        // Leaf symlink rejected.
         let err = open_file_nofollow_read(
             &canonical_root,
             &RelPath::parse("sub/link.txt").expect("rel"),
@@ -1062,7 +1059,6 @@ mod tests {
         .unwrap_err();
         assert!(matches!(err, CasError::UnsafePath(_)), "err={err}");
 
-        // Intermediate symlink rejected.
         let err = open_file_nofollow_read(
             &canonical_root,
             &RelPath::parse("esc_dir/outside.txt").expect("rel"),
@@ -1070,7 +1066,6 @@ mod tests {
         .unwrap_err();
         assert!(matches!(err, CasError::UnsafePath(_)), "err={err}");
 
-        // Raw openat2 rejects `..` escape beneath root (unless ENOSYS on ancient kernel).
         #[cfg(target_os = "linux")]
         {
             use std::os::fd::AsRawFd;
@@ -1085,12 +1080,11 @@ mod tests {
                 libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
             ) {
                 Ok(Some(_)) => panic!("openat2 allowed ../outside.txt escape"),
-                Ok(None) => {} // ENOSYS fallback environment
+                Ok(None) => {}
                 Err(err) => assert_eq!(err.raw_os_error(), Some(libc::EXDEV)),
             }
         }
 
-        // Atomic write + remove roundtrip, and refusing symlink overwrite.
         let new_rel = RelPath::parse("sub/new.txt").expect("rel");
         write_file_atomic_nofollow(&canonical_root, &new_rel, b"v1", EntryMode::from_raw(0o640))
             .expect("atomic write");
@@ -1110,12 +1104,10 @@ mod tests {
         .unwrap_err();
         assert!(matches!(err, CasError::UnsafePath(_)), "err={err}");
 
-        // Opening a directory as a regular file must fail-closed.
         let err = open_file_nofollow_read(&canonical_root, &RelPath::parse("sub").expect("rel"))
             .unwrap_err();
         assert!(matches!(err, CasError::UnsafePath(_)), "err={err}");
 
-        // Removing a non-existent nested path is a no-op; removing a symlink unlinks only the link.
         remove_path_nofollow(
             &canonical_root,
             &RelPath::parse("missing/nested.txt").expect("rel"),
@@ -1127,7 +1119,6 @@ mod tests {
         assert!(outside.exists(), "outside target must remain untouched");
         assert!(!canonical_root.join("top_link").exists());
 
-        // Exercise ENOSYS fallback helpers directly to verify parity with openat2 path.
         let fb_rel = RelPath::parse("sub/fallback.txt").expect("rel");
         let fb_parent = canonical_root.join("sub");
         let fb_target = fb_parent.join("fallback.txt");

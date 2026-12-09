@@ -1,5 +1,3 @@
-//! Clap CLI argument definitions and extension config builders for `pumice sandbox`.
-
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 

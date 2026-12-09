@@ -47,7 +47,6 @@ pub fn is_tunnel_endpoint(endpoint_url: &str) -> bool {
     endpoint_url.trim().starts_with(TUNNEL_ENDPOINT_SCHEME)
 }
 
-/// Return `true` when `path` matches the host tunnel WebSocket endpoint `/v1/fleet/hosts/{id}/tunnel`.
 #[must_use]
 pub(crate) fn is_host_tunnel_path(path: &str) -> bool {
     let Some(rest) = path.strip_prefix("/v1/fleet/hosts/") else {
@@ -345,7 +344,6 @@ impl TunnelRegistry {
             })?
             .map_err(|_| anyhow!("host `{host_id}` tunnel dropped before response headers"))??;
 
-        // Disarm request_id cleanup once StreamProxyBody (or unary Response) owns completion/cancel.
         cleanup.disarm();
         Ok(resp)
     }
@@ -407,7 +405,6 @@ fn extract_bearer(headers: &HeaderMap) -> Option<&str> {
     Some(tok)
 }
 
-/// Upgrade an authenticated `pumiced` host connection into a bidirectional reverse tunnel.
 pub(crate) async fn handle_host_tunnel(
     State(state): State<HubState>,
     Path(host_id): Path<String>,

@@ -1,7 +1,3 @@
-//! Integration tests for `pumice setup` (`--from-dir`, `--from-tarball`, SHA-256
-//! verification, path-traversal/symlink rejection, atomic rollback on corrupt source,
-//! and `--from-url` fail-closed guards).
-
 mod common;
 
 #[cfg(test)]
@@ -122,7 +118,6 @@ mod tests {
         assert!(dst_dir.join("vmlinux").is_file());
         assert!(dst_dir.join("rootfs.ext4").is_file());
 
-        // Second invocation without --from-dir / --force must report already_ready.
         let out2 = Command::new(pumice_bin())
             .arg("--socket")
             .arg(&server.socket_path)
@@ -202,7 +197,6 @@ mod tests {
         create_valid_assets_dir(&dst_dir);
         let orig_sha = compute_sha256_hex(&dst_dir.join("rootfs.ext4")).unwrap();
 
-        // Symlink inside tarball must be rejected.
         let symlink_tar = tmp.path().join("symlink.tar");
         {
             let file = File::create(&symlink_tar).unwrap();
@@ -232,7 +226,6 @@ mod tests {
             .unwrap();
         assert!(!sym_out.status.success());
 
-        // Corrupt source directory must fail staging verification without replacing dst_dir.
         let bad_dir = tmp.path().join("corrupt-assets");
         create_valid_assets_dir(&bad_dir);
         let mut bytes = fs::read(bad_dir.join("rootfs.ext4")).unwrap();

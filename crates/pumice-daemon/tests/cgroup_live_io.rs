@@ -1,9 +1,3 @@
-//! Env-gated integration test proving live Linux delegated cgroup v2 governance
-//! (`cpu.max`, `memory.max`, and best-effort/live `io.max` when the `io` controller
-//! is delegated) plus clean child enrollment and RAII directory cleanup.
-//!
-//! Skips cleanly unless `PUMICE_REQUIRE_LIVE_CGROUP=1` is set.
-
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;

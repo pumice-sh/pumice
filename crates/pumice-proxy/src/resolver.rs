@@ -1,5 +1,3 @@
-//! Async DNS resolution with mandatory pre-connect SSRF validation (DNS-rebinding safe).
-
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
@@ -13,7 +11,6 @@ use crate::error::{ResolveError, ValidationError};
 use crate::policy::{EgressPolicy, PolicyDecision, normalize_host};
 use crate::ssrf::canonicalize_ip;
 
-/// Default timeout for host DNS resolution.
 const DEFAULT_DNS_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Asynchronous hostname resolver abstraction so tests and callers can supply deterministic

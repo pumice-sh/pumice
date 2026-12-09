@@ -1,5 +1,3 @@
-//! Fleet compute lease commands (`pumice fleet lease ...`).
-
 use std::collections::BTreeMap;
 use std::fmt;
 use std::process::ExitCode;

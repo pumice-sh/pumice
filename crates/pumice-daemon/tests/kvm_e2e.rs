@@ -3,14 +3,6 @@
     reason = "integration test crate defines top-level #[test] functions"
 )]
 
-//! Auto-detecting KVM end-to-end integration test for `pumiced`.
-//!
-//! Runs the full microVM lifecycle (`CreateSandbox` -> `RunCommand` -> `CopyToSandbox` ->
-//! `CopyFromSandbox` -> `CreateCheckpoint` -> `ForkSandbox` -> `RollbackSandbox` -> cleanup)
-//! whenever `/dev/kvm`, verified offline assets, and a Pumice-enabled `firecracker` binary
-//! (supporting `PUT /console` and `PUT /vm/rollback`) are available on the host.
-//! Otherwise prints a clear skip reason and exits cleanly so non-KVM CI stays green.
-
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -48,8 +40,6 @@ async fn connect_uds(sock: &Path) -> SandboxServiceClient<Channel> {
 }
 
 fn binary_supports_pumice_apis(bin: &Path) -> bool {
-    // Quick static probe: Pumice-enabled Firecracker binaries embed the `/vm/rollback` and
-    // `/console` API route strings.
     let Ok(bytes) = std::fs::read(bin) else {
         return false;
     };
@@ -115,7 +105,6 @@ async fn kvm_e2e_cold_boot_checkpoint_fork_and_rollback() {
     assert!(caps.kvm_available);
     assert!(caps.assets_ready);
 
-    // 1. Cold boot sandbox.
     let created = client
         .create_sandbox(CreateSandboxRequest {
             name: "e2e-cold".into(),
@@ -135,7 +124,6 @@ async fn kvm_e2e_cold_boot_checkpoint_fork_and_rollback() {
     let sb = created.sandbox.unwrap();
     assert_eq!(sb.state, SandboxState::Ready as i32);
 
-    // 2. Run a command in the cold sandbox.
     let mut stream = client
         .run_command(RunCommandRequest {
             sandbox_id: sb.id.clone(),
@@ -161,7 +149,6 @@ async fn kvm_e2e_cold_boot_checkpoint_fork_and_rollback() {
         String::from_utf8_lossy(&stdout)
     );
 
-    // 3. Create checkpoint C0.
     let cp = client
         .create_checkpoint(CreateCheckpointRequest {
             sandbox_id: sb.id.clone(),
@@ -174,7 +161,6 @@ async fn kvm_e2e_cold_boot_checkpoint_fork_and_rollback() {
         .checkpoint
         .unwrap();
 
-    // 4. Fork from C0, dirty guest RAM, and roll back in place.
     let forked = client
         .fork_sandbox(ForkSandboxRequest {
             checkpoint_id: cp.id.clone(),
@@ -220,7 +206,6 @@ async fn kvm_e2e_cold_boot_checkpoint_fork_and_rollback() {
         .into_inner();
     assert!(rb.epoch_id > forked.epoch_id);
 
-    // Marker file created before rollback must be gone after rollback!
     let mut check_stream = client
         .run_command(RunCommandRequest {
             sandbox_id: forked.id.clone(),
@@ -245,8 +230,6 @@ async fn kvm_e2e_cold_boot_checkpoint_fork_and_rollback() {
     }
     assert!(String::from_utf8_lossy(&check_out).contains("clean"));
 
-    // 4b. Multi-level checkpoint tree: C0 -> C1 -> C2 with fork, rollback, dirty-bitmap
-    // preservation across intermediate checkpoint, refcount blocking, and recursive GC.
     async fn run_sh_stdout(
         client: &mut SandboxServiceClient<Channel>,
         sandbox_id: &str,
@@ -273,8 +256,6 @@ async fn kvm_e2e_cold_boot_checkpoint_fork_and_rollback() {
         String::from_utf8_lossy(&out).into_owned()
     }
 
-    // Mutate `forked` (forked from C0) -> capture C1 -> mutate again -> rollback `forked` to C0
-    // and prove BOTH pre-C1 and post-C1 mutations were cleanly reverted!
     assert_eq!(
         run_sh_stdout(
             &mut client,
@@ -317,10 +298,6 @@ async fn kvm_e2e_cold_boot_checkpoint_fork_and_rollback() {
         "c0-restored"
     );
 
-    // Second checkpoint/rollback cycle on the same sandbox (`forked` at epoch > 0):
-    // mutate2 -> capture C1b -> rollback to C0 -> verify mutate2 reverted -> fork C1b and
-    // confirm mutate2 is present while mutate1 is absent (proving multi-cycle dirty-bitmap
-    // preservation and epoch propagation).
     let _ = run_sh_stdout(&mut client, &forked.id, "echo c1b-data > /tmp/c1b.txt").await;
     let c1b = client
         .create_checkpoint(CreateCheckpointRequest {
@@ -395,7 +372,6 @@ async fn kvm_e2e_cold_boot_checkpoint_fork_and_rollback() {
         .await
         .unwrap();
 
-    // Fork sb2 from C1, verify C1 state is present, add C2 state, capture C2, and roll back sb2 to C1.
     let sb2 = client
         .fork_sandbox(ForkSandboxRequest {
             checkpoint_id: c1.id.clone(),
@@ -436,7 +412,6 @@ async fn kvm_e2e_cold_boot_checkpoint_fork_and_rollback() {
     assert_eq!(c2.parent_checkpoint_id, c1.id);
     assert_eq!(c2.depth, 2);
 
-    // Roll back sb2 in place -> reverts to C1 (c1.txt preserved, c2.txt gone).
     client
         .rollback_sandbox(RollbackSandboxRequest {
             sandbox_id: sb2.id.clone(),
@@ -455,7 +430,6 @@ async fn kvm_e2e_cold_boot_checkpoint_fork_and_rollback() {
         vec!["c1-data", "c1-restored"]
     );
 
-    // Fork sb3 from C2, verify both c1.txt and c2.txt exist, dirty /tmp/c3.txt, rollback to C2.
     let sb3 = client
         .fork_sandbox(ForkSandboxRequest {
             checkpoint_id: c2.id.clone(),
@@ -490,7 +464,6 @@ async fn kvm_e2e_cold_boot_checkpoint_fork_and_rollback() {
         vec!["c1-data", "c2-data", "c2-restored"]
     );
 
-    // Verify tree metadata (descendant_ref_count) and GC guards while sandboxes are live.
     let tree = client
         .list_checkpoints(ListCheckpointsRequest {
             label_selector: HashMap::new(),
@@ -505,14 +478,13 @@ async fn kvm_e2e_cold_boot_checkpoint_fork_and_rollback() {
     assert_eq!(tree[0].id, cp.id);
     assert_eq!(tree[0].child_count, 1);
     assert_eq!(tree[0].ref_count, 1);
-    assert_eq!(tree[0].descendant_ref_count, 2); // sb2 on C1 + sb3 on C2
+    assert_eq!(tree[0].descendant_ref_count, 2);
     assert_eq!(tree[1].id, c1.id);
     assert_eq!(tree[1].ref_count, 1);
-    assert_eq!(tree[1].descendant_ref_count, 1); // sb3 on C2
+    assert_eq!(tree[1].descendant_ref_count, 1);
     assert_eq!(tree[2].id, c2.id);
     assert_eq!(tree[2].ref_count, 1);
 
-    // Removing C0 (non-recursive or recursive) must fail while sandboxes hold refs.
     assert_eq!(
         client
             .remove_checkpoint(RemoveCheckpointRequest {
@@ -526,7 +498,6 @@ async fn kvm_e2e_cold_boot_checkpoint_fork_and_rollback() {
         tonic::Code::FailedPrecondition
     );
 
-    // 5. Clean up sandboxes and recursively remove the entire C0 -> C1 -> C2 checkpoint tree.
     for id in [sb3.id, sb2.id, forked.id, sb.id] {
         client
             .remove_sandbox(RemoveSandboxRequest {
@@ -536,7 +507,6 @@ async fn kvm_e2e_cold_boot_checkpoint_fork_and_rollback() {
             .await
             .unwrap();
     }
-    // Non-recursive removal of C0 must still fail because C1/C2 are children.
     assert_eq!(
         client
             .remove_checkpoint(RemoveCheckpointRequest {

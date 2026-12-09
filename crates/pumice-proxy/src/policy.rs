@@ -1,5 +1,3 @@
-//! Default-deny egress policy, domain/wildcard matching, CIDR matching, and port filters.
-
 use std::collections::BTreeSet;
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -217,7 +215,6 @@ impl FromStr for HostPattern {
             });
         }
 
-        // Bracketed IPv6 literal or bracketed IPv6 CIDR (RFC 3986 brackets apply only to IPv6)
         if trimmed.starts_with('[') || trimmed.ends_with(']') {
             let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) else {
                 return Err(PolicyError::InvalidHostPattern {
@@ -246,7 +243,6 @@ impl FromStr for HostPattern {
             return Ok(Self::Ip(canonicalize_ip(IpAddr::V6(v6))));
         }
 
-        // CIDR pattern
         if trimmed.contains('/') {
             let net: IpNet = trimmed.parse()?;
             if matches!(
@@ -265,7 +261,6 @@ impl FromStr for HostPattern {
             return Ok(Self::Ip(canonicalize_ip(ip)));
         }
 
-        // Wildcard subdomain (`*.example.com`)
         if let Some(rest) = trimmed.strip_prefix("*.") {
             if rest.contains('*') {
                 return Err(PolicyError::InvalidHostPattern {
@@ -319,10 +314,6 @@ impl<'de> Deserialize<'de> for HostPattern {
     }
 }
 
-/// Normalize a request host (stripping optional IPv6 brackets and trailing DNS dot, lowercasing
-/// ASCII) and reject malformed hosts (userinfo, path separators, whitespace, control bytes, zone
-/// IDs).
-///
 /// # Errors
 /// Returns [`PolicyError::InvalidHostPattern`] if the host is empty or syntactically invalid.
 pub(crate) fn normalize_host(raw: &str) -> Result<String, PolicyError> {
@@ -370,7 +361,6 @@ fn validate_domain_name(candidate: &str, original: &str) -> Result<String, Polic
         });
     }
 
-    // Strip at most one trailing FQDN dot.
     let without_trailing = candidate.strip_suffix('.').unwrap_or(candidate);
     if without_trailing.is_empty() || without_trailing.len() > 253 {
         return Err(PolicyError::InvalidHostPattern {
@@ -511,7 +501,6 @@ impl AllowRule {
             });
         }
 
-        // Bracketed IPv6 with optional `:port`
         if let Some(rest) = trimmed.strip_prefix('[') {
             let Some((ip_part, after)) = rest.split_once(']') else {
                 return Err(PolicyError::InvalidHostPattern {
@@ -533,13 +522,11 @@ impl AllowRule {
             return Ok(Self::with_ports(pattern, ports));
         }
 
-        // Bare IPv6 address or IPv6 CIDR (contains multiple colons)
         if trimmed.matches(':').count() > 1 {
             let pattern: HostPattern = trimmed.parse()?;
             return Ok(Self::new(pattern));
         }
 
-        // Domain, IPv4, or IPv4 CIDR with optional `:port`
         if let Some((host_part, port_part)) = trimmed.rsplit_once(':') {
             let pattern: HostPattern = host_part.parse()?;
             let ports = parse_port_spec(port_part)?;
@@ -1044,7 +1031,6 @@ impl EgressPolicy {
             };
         }
 
-        // If the destination is already an IP literal, run the SSRF check immediately.
         if let Ok(ip) = normalized.parse::<IpAddr>() {
             return self.evaluate_resolved_ip(&normalized, ip, port);
         }
@@ -1076,8 +1062,6 @@ impl EgressPolicy {
                 }
             }
             PrivateIpPolicy::AllowExplicitCidrs => {
-                // Prevent DNS rebinding: only direct IP literals matching `canonical` may reach
-                // explicitly allowlisted private CIDRs. Domain-resolved private IPs stay blocked.
                 let host_is_matching_ip = normalize_host(host)
                     .ok()
                     .and_then(|h| h.parse::<IpAddr>().ok())
@@ -1090,8 +1074,6 @@ impl EgressPolicy {
                     };
                 }
 
-                // Cloud metadata endpoints (including IPv4-embedded IPv6 forms) require an exact
-                // host-IP or /32 (/128) match.
                 let explicitly_matched = self.rules.iter().any(|rule| {
                     if !rule.matches_explicit_ip_and_port(canonical, port) {
                         return false;
@@ -1272,7 +1254,6 @@ mod tests {
             PolicyDecision::DenyPolicy { .. }
         ));
 
-        // Wildcard matches subdomains on port 443 only, never apex or suffix-spoofed domains.
         assert_eq!(
             policy.evaluate_host("api.github.com", 443),
             PolicyDecision::Allow
@@ -1334,7 +1315,6 @@ mod tests {
             strict_policy.evaluate_host("93.184.216.34", 443),
             PolicyDecision::Allow
         );
-        // Even if 127.0.0.1 was added to allowlist, default BlockAll still blocks it!
         assert!(matches!(
             strict_policy.evaluate_host("127.0.0.1", 8080),
             PolicyDecision::DenySsrf {
@@ -1342,7 +1322,6 @@ mod tests {
                 ..
             }
         ));
-        // IPv4-mapped IPv6 bypass is canonicalized and blocked.
         assert!(matches!(
             strict_policy.evaluate_host("[::ffff:127.0.0.1]", 8080),
             PolicyDecision::DenySsrf {
@@ -1351,8 +1330,6 @@ mod tests {
             }
         ));
 
-        // Explicit CIDR mode permits explicitly listed 10.0.0.0/8, still blocks metadata and
-        // domain-resolved private IPs.
         let mut explicit = EgressPolicy::builder();
         explicit
             .allow_spec("10.10.0.0/16:8080")
@@ -1390,7 +1367,6 @@ mod tests {
         assert_eq!(rule.methods, vec!["GET", "HEAD"]);
         assert_eq!(rule.path_prefixes, vec!["/repos/org"]);
 
-        // Serde round-trip normalizes lowercase methods on deserialize.
         let parsed: HttpCapabilityRule = serde_json::from_value(serde_json::json!({
             "host": "*.github.com",
             "methods": ["get", "post"],
@@ -1399,7 +1375,6 @@ mod tests {
         .expect("deserialize capability rule");
         assert_eq!(parsed.methods, vec!["GET", "POST"]);
 
-        // Rejects empty methods.
         assert!(matches!(
             HttpCapabilityRule::try_new(
                 "api.github.com".parse().expect("host"),
@@ -1409,7 +1384,6 @@ mod tests {
             Err(PolicyError::InvalidCapabilityRule { .. })
         ));
 
-        // Rejects invalid method token & path prefix not starting with `/`.
         for bad_methods in [
             vec!["".into()],
             vec!["GET POST".into()],
@@ -1469,7 +1443,6 @@ mod tests {
             .expect("add cap 2");
         let policy = builder.build();
 
-        // read_only_hosts: GET & HEAD allowed (case-insensitive), POST/DELETE/PUT blocked.
         policy
             .check_http_capability("DOCS.EXAMPLE.COM.", "get", "/guide")
             .expect("GET on read_only_host");
@@ -1485,7 +1458,6 @@ mod tests {
             Err(PolicyError::CapabilityDenied { .. })
         ));
 
-        // capabilities: query string stripped, segment boundary & dot-segment traversal enforced.
         policy
             .check_http_capability("api.github.com", "GET", "/repos/foo?x=1")
             .expect("GET with query");
@@ -1516,13 +1488,10 @@ mod tests {
             Err(PolicyError::CapabilityDenied { .. })
         ));
 
-        // Host with neither read_only_hosts nor capabilities preserves unrestricted L7 behavior.
         policy
             .check_http_capability("unrestricted.example.com", "DELETE", "/anything")
             .expect("unrestricted host allows DELETE");
 
-        // Matrix-parameter traversal (`..;`, `.;`, `%2e%2e%3b`) and encoded slash boundary bypasses
-        // must be rejected.
         for bad_path in [
             "/repos/foo/..;v=1/admin",
             "/repos/foo/%2e%2e%3b/admin",
@@ -1540,9 +1509,6 @@ mod tests {
             );
         }
 
-        // Intersection: when a host matches BOTH read_only_hosts and a broader capabilities rule,
-        // both constraints apply (GET allowed; POST/OPTIONS blocked by read_only_hosts; HEAD
-        // blocked unless also listed in capabilities).
         let mut both_builder = EgressPolicy::builder();
         both_builder
             .read_only_host("dual.example.com".parse().expect("host"))
@@ -1572,7 +1538,6 @@ mod tests {
             Err(PolicyError::CapabilityDenied { .. })
         ));
 
-        // OPTIONS * against capabilities: allowed when path_prefixes is empty, denied when non-empty.
         let mut opts_empty = EgressPolicy::builder();
         opts_empty
             .capability(

@@ -287,8 +287,6 @@ pub(crate) fn prepare_assets_view(
         });
     };
 
-    // Synthesize a zero-copy symlink view so `pumiced` validates and boots the chosen rootfs
-    // without mutating the source assets directory.
     fs::create_dir_all(view_dir)
         .with_context(|| format!("failed to create assets view {}", view_dir.display()))?;
 
@@ -468,9 +466,6 @@ fn plan_assets_view(
         .unwrap_or_else(|| detected_fs.default_filename())
         .to_owned();
 
-    // Preserve any expected SHA-256 / size from the source manifest so `pumiced::doctor` still
-    // enforces digest integrity on images declared in `manifest.json`. Only compute a fresh hash
-    // for explicit external `--rootfs-path` overrides not listed in the source manifest.
     let (expected_sha256, expected_size, preserved_chunk_size) = resolve_expected_rootfs_digest(
         assets_dir,
         &manifest,
@@ -759,7 +754,6 @@ mod tests {
         )
         .expect("write manifest");
 
-        // Auto mode resolves directly to primary ext4 without touching view_dir.
         let view_auto = tmp.path().join("view-auto");
         let resolved_auto =
             prepare_assets_view(&assets, SingleRootfsSelection::Auto, None, &view_auto)
@@ -768,7 +762,6 @@ mod tests {
         assert_eq!(resolved_auto.rootfs_fs, RootfsFs::Ext4);
         assert!(!view_auto.exists());
 
-        // Erofs mode synthesizes symlink view and preserves manifest's expected erofs sha256.
         let view_erofs = tmp.path().join("view-erofs");
         let resolved_erofs = prepare_assets_view(
             &assets,
@@ -833,7 +826,6 @@ mod tests {
         )
         .expect("write manifest");
 
-        // Missing CONFIG_EROFS_FS=y fails fast.
         let err = prepare_assets_view(
             &assets,
             SingleRootfsSelection::Auto,
@@ -843,7 +835,6 @@ mod tests {
         .expect_err("must reject pre-EROFS kernel config");
         assert!(err.to_string().contains("CONFIG_EROFS_FS=y"));
 
-        // Mismatched --rootfs-fs ext4 with EROFS --rootfs-path fails fast.
         fs::write(
             assets.join("vmlinux.config"),
             "CONFIG_FS_DAX=y\nCONFIG_EROFS_FS=y\n",
@@ -858,7 +849,6 @@ mod tests {
         .expect_err("must reject mismatched --rootfs-fs");
         assert!(err2.to_string().contains("selected --rootfs-fs ext4"));
 
-        // Matching external --rootfs-path computes sha256 and builds view cleanly.
         let view3 = tmp.path().join("view3");
         let resolved = prepare_assets_view(
             &assets,
@@ -891,7 +881,6 @@ mod tests {
             "CONFIG_FS_DAX=y\nCONFIG_EROFS_FS=y\n",
         )
         .expect("write custom config");
-        // Primary is EROFS with a non-.erofs extension; secondary is custom-named ext4.
         write_erofs_fixture(
             &assets.join("base.img"),
             PMEM_ALIGNMENT_BYTES,
@@ -914,7 +903,6 @@ mod tests {
         )
         .expect("write manifest");
 
-        // Selecting EROFS picks primary `base.img` directly (no view needed).
         let view_erofs = tmp.path().join("view-erofs");
         let resolved_erofs = prepare_assets_view(
             &assets,
@@ -926,7 +914,6 @@ mod tests {
         assert_eq!(resolved_erofs.daemon_assets_dir, assets);
         assert_eq!(resolved_erofs.rootfs_fs, RootfsFs::Erofs);
 
-        // Selecting ext4 resolves `assets.rootfs_ext4` symmetrically and symlinks `custom.config`.
         let view_ext4 = tmp.path().join("view-ext4");
         let resolved_ext4 = prepare_assets_view(
             &assets,
@@ -940,8 +927,6 @@ mod tests {
         assert!(view_ext4.join("custom.config").exists());
         assert!(view_ext4.join("alt-ext4.img").exists());
 
-        // Passing an external `--rootfs-path` whose basename collides with `custom.config`
-        // falls back to the default rootfs filename instead of failing with EEXIST.
         let colliding_dir = tmp.path().join("colliding");
         fs::create_dir_all(&colliding_dir).expect("mkdir colliding");
         let colliding_path = colliding_dir.join("custom.config");
@@ -958,8 +943,6 @@ mod tests {
         assert!(view_collide.join("rootfs.ext4").exists());
         assert!(view_collide.join("custom.config").exists());
 
-        // Untracked secondary image in `assets_dir` without any SHA-256 in `manifest.json`
-        // must be rejected instead of forging a digest.
         let untracked_manifest = json!({
             "assets": {
                 "vmlinux": { "filename": "vmlinux", "size_bytes": 12, "sha256": "aaa" },
@@ -987,11 +970,9 @@ mod tests {
         assert_eq!(parse_loadavg_1m("0.42 0.31 0.25 1/512 9981"), Some(0.42));
         assert_eq!(parse_loadavg_1m("unavailable"), None);
 
-        // On 16 CPUs threshold = max(16 * 0.25 = 4.0, 2.0) = 4.0.
         assert!(!is_host_contended("0.50 0.40 0.30", "1.20 0.80 0.60", 16));
         assert!(is_host_contended("0.50 0.40 0.30", "4.10 3.00 2.00", 16));
 
-        // On 4 CPUs threshold = max(4 * 0.25 = 1.0, 2.0) = 2.0.
         assert!(!is_host_contended("1.90 1.50 1.00", "1.80 1.50 1.00", 4));
         assert!(is_host_contended("2.05 1.50 1.00", "1.80 1.50 1.00", 4));
     }

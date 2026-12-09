@@ -39,7 +39,6 @@ fn metrics_exposition_renders_all_required_families_and_histograms() {
 
     assert!(text.contains("# TYPE pumice_rollback_duration_seconds histogram"));
     assert!(text.contains("pumice_rollback_duration_seconds_bucket{le=\"0.00025\"} 1\n"));
-    // 12s exceeds the 10.0s bucket, so 10.0 has 1 and +Inf has 2.
     assert!(text.contains("pumice_rollback_duration_seconds_bucket{le=\"10\"} 1\n"));
     assert!(text.contains("pumice_rollback_duration_seconds_bucket{le=\"+Inf\"} 2\n"));
     assert!(text.contains("pumice_rollback_duration_seconds_count 2\n"));

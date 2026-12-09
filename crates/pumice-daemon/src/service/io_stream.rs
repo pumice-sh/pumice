@@ -1,6 +1,3 @@
-//! Streaming gRPC handlers for file copy (`CopyToSandbox`, `CopyFromSandbox`) and
-//! bidirectional interactive PTY sessions (`RunInteractive`).
-
 use pumice_proto::v1::{
     CopyFormat as ProtoCopyFormat, CopyFromSandboxHeader, CopyFromSandboxRequest,
     CopyFromSandboxResponse, CopyFromSandboxTrailer, CopyToSandboxRequest, CopyToSandboxResponse,

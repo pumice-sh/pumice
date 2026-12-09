@@ -104,7 +104,6 @@ impl DaemonServer {
     pub fn bind(config: DaemonConfig) -> Result<BoundDaemon> {
         let lock = InstanceLock::acquire(&config.socket_path)?;
 
-        // Remove any stale socket file only AFTER acquiring the exclusive flock.
         if config.socket_path.exists() {
             fs::remove_file(&config.socket_path).with_context(|| {
                 format!(

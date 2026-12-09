@@ -22,11 +22,11 @@ fn parse_proc_stat_handles_spaces_and_parens_in_comm() {
 #[test]
 fn collect_zombie_descendants_finds_direct_and_nested_zombies_only() {
     let table = vec![
-        (100, 1, 'S'),   // pumiced
-        (101, 100, 'S'), // live firecracker child
-        (102, 100, 'Z'), // direct zombie under pumiced
-        (103, 101, 'Z'), // nested zombie under firecracker
-        (999, 500, 'Z'), // unrelated zombie on host
+        (100, 1, 'S'),
+        (101, 100, 'S'),
+        (102, 100, 'Z'),
+        (103, 101, 'Z'),
+        (999, 500, 'Z'),
     ];
     let zombies = collect_zombie_descendants_from_table(&[100], &table);
     assert_eq!(zombies, vec![(102, 100), (103, 101)]);

@@ -35,14 +35,11 @@ mod tests {
         fs::create_dir_all(&ws).expect("mkdir ws");
         symlink(&outside, ws.join("escape_dir")).expect("symlink escape dir");
 
-        // Directory scan must fail-closed on symlinked dir traversal / escaping symlink.
         let err = store
             .scan_directory_manifest(&ws, &IngestOptions::default())
             .unwrap_err();
         assert!(matches!(err, CasError::UnsafePath(_)), "err={err}");
 
-        // Incremental sync into a host directory with a pre-existing symlinked directory
-        // must fail-closed with UnsafePath without writing into the outside target.
         let src_dir = tmp.path().join("src");
         write_file(&src_dir, "escape_dir/pwn.txt", b"payload");
         let empty = store.objects().empty_tree().expect("empty tree");
@@ -85,7 +82,6 @@ mod tests {
         let host_dir = tmp.path().join("host");
         fs::create_dir_all(&host_dir).expect("mkdir host");
 
-        // Even with GitDirPolicy::Allow and allow_high_risk_paths: true, merge-back MUST reject .git.
         let permissive_opts = MergeBackOptions {
             git_dir_policy: GitDirPolicy::Allow,
             allow_high_risk_paths: true,
@@ -134,7 +130,6 @@ mod tests {
             .checkout_tree(base.tree, &host_dir, &CheckoutOptions::default())
             .expect("checkout host");
 
-        // Case 1: Only normal source file changes while Cargo.toml is untouched -> no warning, succeeds.
         let safe_target_dir = tmp.path().join("safe_target");
         write_file(
             &safe_target_dir,
@@ -160,7 +155,6 @@ mod tests {
             .expect("safe merge-back succeeds");
         assert!(safe_res.security_warnings.is_empty());
 
-        // Case 2: High-risk surfaces added (.vscode/tasks.json, crates/a/build.rs, etc.).
         let risky_dir = tmp.path().join("risky_target");
         write_file(&risky_dir, "Cargo.toml", b"[package]\nname = \"demo\"\n");
         write_file(&risky_dir, "src/lib.rs", b"pub fn v() -> u32 { 3 }\n");
@@ -176,7 +170,6 @@ mod tests {
             .snapshot_directory(&risky_dir, &IngestOptions::default())
             .expect("risky target");
 
-        // Dry-run plan returns Ok with populated warnings for user review.
         let plan = store
             .plan_merge_back(
                 safe_target.tree,
@@ -195,7 +188,6 @@ mod tests {
         assert!(warned_paths.contains(&".github/workflows/ci.yml"));
         assert!(warned_paths.contains(&".envrc"));
 
-        // Default merge-back MUST fail closed without touching host_dir.
         let err = store
             .merge_back_to_directory(
                 safe_target.tree,
@@ -216,7 +208,6 @@ mod tests {
             "pub fn v() -> u32 { 2 }\n"
         );
 
-        // Explicit confirmation (`allow_high_risk_paths: true`) applies changes and reports warnings.
         let allow_opts = MergeBackOptions {
             allow_high_risk_paths: true,
             ..MergeBackOptions::default()
@@ -249,7 +240,6 @@ mod tests {
         write_file(&local_ws, "obsolete.txt", b"remove me in v2\n");
         symlink("keep.rs", local_ws.join("src/keep_link.rs")).expect("symlink");
 
-        // 1. Client scans local directory without modifying client_store or sharing paths with remote.
         let ingest_opts = IngestOptions::for_host_git_worktree();
         let (manifest_v1, blob_paths_v1) = client_store
             .scan_directory_manifest(&local_ws, &ingest_opts)
@@ -261,7 +251,6 @@ mod tests {
             "scan_directory_manifest must be read-only"
         );
 
-        // 2. Remote reports all digests missing; reject tampered blob upload before valid upload.
         let missing_v1 = remote_store.missing_blobs(&digests_v1);
         assert_eq!(missing_v1.len(), digests_v1.len());
         let first_digest = missing_v1[0];
@@ -285,12 +274,10 @@ mod tests {
             .expect("commit v1");
         let head_v1 = remote_store.branch_head(&branch).expect("head v1");
 
-        // Remote checks out v1 into its own host directory.
         remote_store
             .checkout_tree(snap_v1.tree, &remote_host, &CheckoutOptions::default())
             .expect("checkout v1 on remote host");
 
-        // 3. Local workspace mutates only one file, adds one file, deletes obsolete.txt.
         write_file(
             &local_ws,
             "src/main.rs",
@@ -304,7 +291,6 @@ mod tests {
             .expect("scan v2");
         let digests_v2: Vec<Digest> = blob_paths_v2.keys().copied().collect();
         let missing_v2 = remote_store.missing_blobs(&digests_v2);
-        // Only the modified main.rs and new added.rs blobs should be missing!
         assert_eq!(
             missing_v2.len(),
             2,
@@ -331,7 +317,6 @@ mod tests {
         let commit_v2 = remote_store.get_commit(head_v2).expect("get commit v2");
         assert_eq!(commit_v2.parents, vec![head_v1]);
 
-        // 4. Remote merges v1 -> v2 back onto remote_host cleanly.
         let merge_res = remote_store
             .merge_back_to_directory(
                 snap_v1.tree,

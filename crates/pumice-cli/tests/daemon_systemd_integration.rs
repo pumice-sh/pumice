@@ -1,5 +1,3 @@
-//! Integration tests for `pumice daemon install` and `pumice daemon uninstall` (`systemd --user`).
-
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -116,10 +114,8 @@ mod tests {
         assert!(!unit.contains("--strict-disk-checkpoint"));
         assert!(unit.contains("[Install]\nWantedBy=default.target\n"));
 
-        // Verify dry-run did not create the unit directory or unit file.
         assert!(!unit_dir.join("pumiced.service").exists());
 
-        // Also check human output mode.
         let human_out = run_pumice_with_env(
             &socket,
             &[
@@ -205,8 +201,6 @@ mod tests {
         );
         assert!(unit_text.contains("--metrics-addr \"[::1]:9090\""));
 
-        // If `systemd-analyze` is installed on the host, verify the rendered unit with special
-        // characters in both executable path and arguments passes `systemd-analyze --user verify`.
         if let Ok(verify) = Command::new("systemd-analyze")
             .args(["--user", "verify"])
             .arg(unit_dir.join("pumiced.service"))
@@ -234,7 +228,6 @@ mod tests {
         let unit_dir_s = unit_dir.to_string_lossy().into_owned();
         let pumiced_s = pumiced_bin.to_string_lossy().into_owned();
 
-        // Newline injection attempt in --assets-dir.
         for bad_val in [
             "/tmp/assets\nExecStart=/bin/sh",
             "/tmp/assets\rExecStart=/bin/sh",
@@ -267,7 +260,6 @@ mod tests {
             );
         }
 
-        // Newline injection attempt in --pumiced-bin.
         let bad_bin = "/tmp/pumiced\nEnvironment=LD_PRELOAD=/tmp/evil.so";
         let bin_out = run_pumice_with_env(
             &socket,
@@ -290,7 +282,6 @@ mod tests {
             String::from_utf8_lossy(&bin_out.stderr)
         );
 
-        // Non-executable --pumiced-bin must fail on real install (non-dry-run).
         let non_exec = tmp.path().join("non_exec_pumiced");
         fs::write(&non_exec, "#!/bin/sh\nexit 0\n").expect("write non-exec file");
         fs::set_permissions(&non_exec, fs::Permissions::from_mode(0o644))
@@ -320,7 +311,6 @@ mod tests {
             String::from_utf8_lossy(&non_exec_out.stderr)
         );
 
-        // Quotes or backslashes in --pumiced-bin must be rejected for systemd ExecStart=.
         for bad_exec_bin in ["/tmp/a'b/pumiced", "/tmp/a\"b/pumiced", "/tmp/a\\b/pumiced"] {
             let out = run_pumice_with_env(
                 &socket,
@@ -342,7 +332,6 @@ mod tests {
             );
         }
 
-        // Non-loopback --metrics-addr rejection.
         for bad_addr in ["0.0.0.0:9090", "192.168.1.50:9090", "[::]:9090"] {
             let out = run_pumice_with_env(
                 &socket,
@@ -384,7 +373,6 @@ mod tests {
         let unit_dir_s = unit_dir.to_string_lossy().into_owned();
         let pumiced_s = pumiced_bin.to_string_lossy().into_owned();
 
-        // 1. Initial --no-enable install.
         let first = run_pumice_with_env(
             &socket,
             &[
@@ -417,7 +405,6 @@ mod tests {
         let original_content = fs::read_to_string(&unit_file).expect("read original unit");
         assert!(!original_content.contains("PUMICE_STRICT_DISK_CHECKPOINT"));
 
-        // 2. Duplicate install without --force must fail and leave file untouched.
         let dup = run_pumice_with_env(
             &socket,
             &[
@@ -447,7 +434,6 @@ mod tests {
             original_content
         );
 
-        // 3. Overwrite with --force succeeds and updates contents.
         let forced = run_pumice_with_env(
             &socket,
             &[
@@ -478,7 +464,6 @@ mod tests {
         assert!(updated_content.contains("Environment=PUMICE_STRICT_DISK_CHECKPOINT=1"));
         assert!(updated_content.contains("--warm-create"));
 
-        // 4. Uninstall --no-reload removes unit file and reports JSON.
         let uninstall = run_pumice_with_env(
             &socket,
             &[
@@ -506,7 +491,6 @@ mod tests {
         assert_eq!(uninstall_json["reloaded"], false);
         assert!(!unit_file.exists());
 
-        // 5. Second uninstall --no-reload is idempotent.
         let uninstall_again = run_pumice_with_env(
             &socket,
             &[
@@ -538,7 +522,6 @@ mod tests {
         let xdg_s = xdg_config.to_string_lossy().into_owned();
         let pumiced_s = pumiced_bin.to_string_lossy().into_owned();
 
-        // Without --unit-dir, unit goes into $XDG_CONFIG_HOME/systemd/user/pumiced.service.
         let no_enable = run_pumice_with_env(
             &socket,
             &[
@@ -560,7 +543,6 @@ mod tests {
         let expected_unit: PathBuf = xdg_config.join("systemd/user/pumiced.service");
         assert!(expected_unit.is_file());
 
-        // When XDG_CONFIG_HOME is empty, fallback is $HOME/.config/systemd/user/pumiced.service.
         let home_dir = tmp.path().join("home-dir");
         let home_s = home_dir.to_string_lossy().into_owned();
         let home_install = run_pumice_with_env(
@@ -586,7 +568,6 @@ mod tests {
                 .is_file()
         );
 
-        // Without --no-enable and with bogus user bus env, install writes file and emits clear diagnostic.
         let bus_fail = run_pumice_with_env(
             &socket,
             &["daemon", "install", "--force", "--pumiced-bin", &pumiced_s],
@@ -607,7 +588,6 @@ mod tests {
             "expected clear systemctl/user-bus diagnostic, got: {stderr}"
         );
 
-        // Uninstall without --no-reload and bogus user bus env reports --no-reload diagnostic.
         let uninstall_bus_fail = run_pumice_with_env(
             &socket,
             &["daemon", "uninstall"],
@@ -641,7 +621,6 @@ mod tests {
         let unit_dir_s = unit_dir.to_string_lossy().into_owned();
         let pumiced_s = pumiced_bin.to_string_lossy().into_owned();
 
-        // 1. Dry-run allows a not-yet-created token file path and renders --http-addr + EnvironmentFile=.
         let future_token = tmp.path().join("future-http-token.env");
         let future_token_s = future_token.to_string_lossy().into_owned();
         let dry_out = run_pumice_with_env(
@@ -682,7 +661,6 @@ mod tests {
         assert!(!dry_exec.contains("--http-auth-token"));
         assert!(dry_unit.contains(&format!("EnvironmentFile={future_token_s}\n")));
 
-        // 2. Real --no-enable install with IPv6 loopback and special-char chmod 0600 token file.
         let special_token_dir = tmp.path().join("token dir 100%$VAR");
         fs::create_dir_all(&special_token_dir).expect("create special token dir");
         let token_file = special_token_dir.join("http-token.env");
@@ -750,7 +728,6 @@ mod tests {
             );
         }
 
-        // 3. Relative --http-auth-token-file resolves against current_dir.
         let rel_token = tmp.path().join("rel-token.env");
         fs::write(&rel_token, "PUMICE_HTTP_AUTH_TOKEN=rel\n").expect("write rel token");
         fs::set_permissions(&rel_token, fs::Permissions::from_mode(0o400))
@@ -797,7 +774,6 @@ mod tests {
         let unit_dir_s = unit_dir.to_string_lossy().into_owned();
         let pumiced_s = pumiced_bin.to_string_lossy().into_owned();
 
-        // Non-loopback --http-addr rejected.
         for bad_addr in ["0.0.0.0:8080", "192.168.1.50:8080", "[::]:8080"] {
             let out = run_pumice_with_env(
                 &socket,
@@ -822,7 +798,6 @@ mod tests {
             assert!(String::from_utf8_lossy(&out.stderr).contains("loopback"));
         }
 
-        // Control chars / newlines in --http-auth-token-file rejected.
         for bad_path in [
             "/tmp/token.env\nExecStart=/bin/sh",
             "/tmp/token.env\rExecStart=/bin/sh",
@@ -851,7 +826,6 @@ mod tests {
             assert!(String::from_utf8_lossy(&out.stderr).contains("control character"));
         }
 
-        // Non-dry-run missing token file rejected without creating unit file.
         let missing = tmp.path().join("missing-token.env");
         let missing_s = missing.to_string_lossy().into_owned();
         let missing_out = run_pumice_with_env(
@@ -874,7 +848,6 @@ mod tests {
         assert!(String::from_utf8_lossy(&missing_out.stderr).contains("does not exist"));
         assert!(!unit_file.exists());
 
-        // Directory as token file rejected without creating unit file.
         let token_dir = tmp.path().join("token_dir");
         fs::create_dir(&token_dir).expect("create token dir");
         fs::set_permissions(&token_dir, fs::Permissions::from_mode(0o700)).expect("chmod dir");
@@ -899,7 +872,6 @@ mod tests {
         assert!(String::from_utf8_lossy(&dir_out.stderr).contains("regular file"));
         assert!(!unit_file.exists());
 
-        // Overly permissive group/world modes rejected with actionable chmod 600 hint.
         let token_file = tmp.path().join("http-token.env");
         fs::write(&token_file, "PUMICE_HTTP_AUTH_TOKEN=dev\n").expect("write token");
         let token_file_s = token_file.to_string_lossy().into_owned();

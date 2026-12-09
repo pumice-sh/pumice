@@ -136,7 +136,6 @@ impl McpSession {
 
     async fn finish(mut self) -> Result<(usize, usize)> {
         drop(self.stdin);
-        // Drain any remaining stdout lines and assert ZERO non-JSON lines.
         let mut extra = String::new();
         while self.stdout.read_line(&mut extra).await? > 0 {
             let trimmed = extra.trim();
@@ -169,7 +168,6 @@ pub(crate) async fn run_gate6_mcp_dogfood(
     let mut mcp = McpSession::spawn(pumice_bin, socket_path)?;
     let mut steps = 0usize;
 
-    // 1. initialize + notifications/initialized + tools/list
     let init = mcp
         .request(
             "initialize",
@@ -192,7 +190,6 @@ pub(crate) async fn run_gate6_mcp_dogfood(
     }
     steps += 1;
 
-    // 2. sandbox_create
     let created = mcp
         .call_tool(
             "sandbox_create",
@@ -210,7 +207,6 @@ pub(crate) async fn run_gate6_mcp_dogfood(
         .to_string();
     steps += 1;
 
-    // 3. sandbox_copy_to (cp in)
     let host_in = work_root.join("mcp-input.txt");
     std::fs::write(&host_in, "mcp-baseline-v1\n")?;
     mcp.call_tool(
@@ -224,7 +220,6 @@ pub(crate) async fn run_gate6_mcp_dogfood(
     .await?;
     steps += 1;
 
-    // 4. checkpoint_create
     let cp = mcp
         .call_tool(
             "checkpoint_create",
@@ -240,7 +235,6 @@ pub(crate) async fn run_gate6_mcp_dogfood(
         .to_string();
     steps += 1;
 
-    // 5. sandbox_fork
     let forked = mcp
         .call_tool(
             "sandbox_fork",
@@ -256,7 +250,6 @@ pub(crate) async fn run_gate6_mcp_dogfood(
         .to_string();
     steps += 1;
 
-    // 6. sandbox_run (trial edit: verify input, corrupt it, create dirty marker)
     let run1 = mcp
         .call_tool(
             "sandbox_run",
@@ -276,7 +269,6 @@ pub(crate) async fn run_gate6_mcp_dogfood(
     }
     steps += 1;
 
-    // 7. sandbox_rollback
     let rb = mcp
         .call_tool("sandbox_rollback", json!({ "sandbox_id": trial_id }))
         .await?;
@@ -285,7 +277,6 @@ pub(crate) async fn run_gate6_mcp_dogfood(
     }
     steps += 1;
 
-    // 8. sandbox_run (retry: assert clean rollback and write output artifact)
     let run2 = mcp
         .call_tool(
             "sandbox_run",
@@ -302,7 +293,6 @@ pub(crate) async fn run_gate6_mcp_dogfood(
     }
     steps += 1;
 
-    // 9. sandbox_copy_from (cp out)
     let host_out = work_root.join("mcp-output.txt");
     mcp.call_tool(
         "sandbox_copy_from",
@@ -320,7 +310,6 @@ pub(crate) async fn run_gate6_mcp_dogfood(
     }
     steps += 1;
 
-    // 10. rm sandboxes + checkpoint
     mcp.call_tool("sandbox_remove", json!({ "sandbox_id": trial_id }))
         .await?;
     mcp.call_tool("sandbox_remove", json!({ "sandbox_id": base_id }))

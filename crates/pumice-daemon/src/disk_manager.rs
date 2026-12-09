@@ -91,8 +91,6 @@ impl CheckpointDiskUnmount {
     }
 }
 
-/// Subdirectory inside the disk store root holding per-disk sidecar metadata (`label`,
-/// `created_at_unix_ms`).
 const META_DIR: &str = "meta";
 
 /// Source backing a sandbox `/dev/vda` attachment.
@@ -1108,7 +1106,6 @@ impl DiskManager {
             .lock()
             .map_err(|_| SandboxError::Internal("disk lease lock poisoned".to_string()))?;
 
-        // Check both before mutating either.
         if let Some(src_entry) = guard.get(src_id) {
             if let Some(existing_op) = src_entry.maint_op {
                 return Err(SandboxError::FailedPrecondition(format!(
@@ -1137,7 +1134,6 @@ impl DiskManager {
             }
         }
 
-        // Only mark source under maintenance when cloning live (or always for delete protection).
         guard.entry(src_id.to_string()).or_default().maint_op = Some(op);
         guard.entry(dst_id.to_string()).or_default().maint_op = Some(op);
         Ok(MaintGuard {
@@ -1270,7 +1266,6 @@ fn clone_from_snapshot(
         }
     }
 
-    // Re-read usage via file_usage to ensure consistency.
     let _ = file_usage(&dst_path, cfg.max_total_allocated_bytes).map_err(map_disk_error)?;
     Ok(report)
 }
@@ -1466,7 +1461,6 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        // RW lease blocks second RW, RO, delete, snapshot, rollback, and live clone.
         let (_p1, rw_lease) = mgr.acquire_attachment(&rw_spec, "sb-1").unwrap();
         assert!(matches!(
             mgr.acquire_attachment(&rw_spec, "sb-2").unwrap_err(),
@@ -1491,7 +1485,6 @@ mod tests {
 
         drop(rw_lease);
 
-        // Snapshot works once detached, and multiple RO readers can attach concurrently.
         let snap = mgr.snapshot_disk("work", "s1").await.unwrap();
         assert_eq!(snap.snapshot_id, "s1");
 
@@ -1510,7 +1503,6 @@ mod tests {
             SandboxError::FailedPrecondition(_)
         ));
 
-        // Cloning from snapshot works even while RO-attached OR RW-attached.
         let cloned = mgr
             .clone_disk("work", "s1", "work-from-snap")
             .await
@@ -1619,7 +1611,6 @@ mod tests {
         mgr.set_checkpoint_mode(DiskCheckpointMode::BestEffort);
         assert_eq!(mgr.checkpoint_mode(), DiskCheckpointMode::BestEffort);
 
-        // Env parsing covers strict, best-effort, case/whitespace variants, and invalid fallback.
         for val in [
             "0",
             "false",
@@ -1649,7 +1640,6 @@ mod tests {
             DiskCheckpointMode::Strict
         );
 
-        // Transport/timeout error during guest sync/unmount is rejected in Strict and skipped in BestEffort.
         assert!(matches!(
             mgr.evaluate_checkpoint_unmount(
                 DiskCheckpointMode::Strict,
@@ -1684,7 +1674,6 @@ mod tests {
             .await
             .unwrap();
 
-        // RW-attached disk cannot be promoted.
         let rw_spec = mgr
             .validate_disk_config(&PersistentDiskConfig {
                 disk_id: "seed-deps".into(),
@@ -1733,12 +1722,10 @@ mod tests {
         assert_eq!(att1.info.cache_key, "rust-deps");
         assert_ne!(att1.host_path, att2.host_path);
 
-        // Ephemeral per-sandbox clones must stay hidden from user `list_disks`.
         let user_disks = mgr.list_disks().await.unwrap();
         assert_eq!(user_disks.disks.len(), 1);
         assert_eq!(user_disks.disks[0].id, "seed-deps");
 
-        // Mutating sb-a's clone never poisons the 0o444 cache base or sb-b's clone.
         std::fs::OpenOptions::new()
             .write(true)
             .open(&att1.host_path)
@@ -1748,7 +1735,6 @@ mod tests {
         let listed_after = mgr.list_cache_bases().await.unwrap();
         assert_eq!(listed_after.caches[0].digest_sha256, promoted.digest_sha256);
 
-        // Dropping leases deletes the ephemeral disk images cleanly.
         let path1 = att1.host_path.clone();
         let path2 = att2.host_path.clone();
         assert!(path1.exists());

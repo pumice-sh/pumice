@@ -1,5 +1,3 @@
-//! Sandbox, command execution, checkpoint, network, and PTY HTTP handlers.
-
 use std::collections::HashMap;
 
 use axum::extract::{Path, State};

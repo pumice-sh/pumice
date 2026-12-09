@@ -1,5 +1,3 @@
-//! Unit test verifying hot network egress updates and secret rotation preserve active PTY sessions.
-
 use std::io::Write as _;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -50,7 +48,6 @@ async fn grpc_update_sandbox_network_and_reload_secrets_preserve_active_pty_sess
     writeln!(secret_file, "sk-grpc-v1-secret").unwrap();
     let secret_path = secret_file.path().to_string_lossy().into_owned();
 
-    // Two mock HTTP upstreams on loopback.
     let upstream_a = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port_a = upstream_a.local_addr().unwrap().port();
     let task_a = tokio::spawn(async move {
@@ -96,7 +93,6 @@ async fn grpc_update_sandbox_network_and_reload_secrets_preserve_active_pty_sess
         }
     });
 
-    // Mock VirtioConsole peer supporting a long-lived named PTY session.
     let ctrl_sock = tmp.path().join("ctrl-pty.sock");
     let console_listener = UnixListener::bind(&ctrl_sock).unwrap();
     let mock_guest = tokio::spawn(async move {
@@ -203,7 +199,6 @@ async fn grpc_update_sandbox_network_and_reload_secrets_preserve_active_pty_sess
             .insert("USER_FIXED_KEY".to_string(), "keep-me".to_string());
     }
 
-    // Start initial proxy (port_a only, no secrets yet).
     let init_net = NetworkConfig {
         enabled: true,
         allowed_hosts: vec![format!("127.0.0.1:{port_a}")],
@@ -222,7 +217,6 @@ async fn grpc_update_sandbox_network_and_reload_secrets_preserve_active_pty_sess
     mgr.attach_proxy_registration("sb-hot-grpc", init_reg)
         .unwrap();
 
-    // Start an active interactive PTY session -> sandbox transitions to Running.
     let (in_tx, in_rx) = mpsc::channel(16);
     in_tx
         .send(RunInteractiveRequest {
@@ -253,7 +247,6 @@ async fn grpc_update_sandbox_network_and_reload_secrets_preserve_active_pty_sess
         Some(run_command_event::Event::Stdout(ref b)) if b == b"pty-ready\n"
     ));
 
-    // 1. Hot-update network while sandbox is Running with active PTY: allow port_b + add API_KEY.
     let update_resp = client
         .update_sandbox_network(UpdateSandboxNetworkRequest {
             sandbox_id: "sb-hot-grpc".into(),
@@ -283,7 +276,6 @@ async fn grpc_update_sandbox_network_and_reload_secrets_preserve_active_pty_sess
         .parse()
         .unwrap();
 
-    // Traffic to port_b now works and injects v1 secret!
     let mut c1 = TcpStream::connect(proxy_addr).await.unwrap();
     c1.write_all(
         format!(
@@ -298,7 +290,6 @@ async fn grpc_update_sandbox_network_and_reload_secrets_preserve_active_pty_sess
     assert!(!r1.contains("sk-grpc-v1-secret"));
     assert!(r1.contains(&placeholder));
 
-    // 2. Rotate secret on host and call ReloadSecrets while PTY is STILL active!
     std::fs::write(secret_file.path(), "sk-grpc-v2-rotated\n").unwrap();
     let reload_resp = client
         .reload_secrets(ReloadSecretsRequest {
@@ -341,7 +332,6 @@ async fn grpc_update_sandbox_network_and_reload_secrets_preserve_active_pty_sess
         assert!(recs[1].contains("sk-grpc-v2-rotated"));
     }
 
-    // 3. Verify invalid inputs & user env collision are rejected without dropping PTY or proxy!
     let err_bad = client
         .update_sandbox_network(UpdateSandboxNetworkRequest {
             sandbox_id: "sb-hot-grpc".into(),
@@ -369,7 +359,6 @@ async fn grpc_update_sandbox_network_and_reload_secrets_preserve_active_pty_sess
         .unwrap_err();
     assert_eq!(err_collision.code(), Code::InvalidArgument);
 
-    // 4. Verify the active PTY session was NEVER dropped and still echoes stdin!
     let sessions = client
         .list_pty_sessions(ListPtySessionsRequest {
             sandbox_id: "sb-hot-grpc".into(),
@@ -393,7 +382,6 @@ async fn grpc_update_sandbox_network_and_reload_secrets_preserve_active_pty_sess
         Some(run_command_event::Event::Stdout(ref b)) if b == b"echo:ping\n"
     ));
 
-    // 5. Disable network while PTY is active -> proxy revokes, PTY still closes cleanly on EOF.
     let disabled_resp = client
         .update_sandbox_network(UpdateSandboxNetworkRequest {
             sandbox_id: "sb-hot-grpc".into(),
@@ -442,7 +430,6 @@ async fn grpc_update_sandbox_network_and_reload_secrets_preserve_active_pty_sess
     }
     assert!(saw_exit, "PTY session should exit cleanly after EOF");
 
-    // Error cases: empty sandbox_id, missing network, unknown sandbox_id.
     assert_eq!(
         client
             .update_sandbox_network(UpdateSandboxNetworkRequest {

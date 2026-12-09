@@ -3,9 +3,6 @@
     reason = "integration test crate defines top-level #[tokio::test] functions"
 )]
 
-//! End-to-end tests for `pumice-hub` cold-node S3/R2 cache hydration on lease placement
-//! and best-effort auto-publishing of refreshed cache volumes on `POST /v1/fleet/warm`.
-
 use std::collections::BTreeMap;
 use std::fs;
 use std::net::SocketAddr;
@@ -348,7 +345,6 @@ async fn cold_node_hydrates_cache_on_lease_and_warm_auto_publishes() {
     assert_eq!(poll_once(&hub_state).await, 1);
     assert!(hub_state.host_has_artifact_store("host-cold-s3"));
 
-    // 1. Cold host lacks `cargo-s3-key` locally -> Hub triggers hydrate and attaches disk.
     let (st, lease_resp) = http_json(
         hub_addr,
         "POST",
@@ -370,14 +366,12 @@ async fn cold_node_hydrates_cache_on_lease_and_warm_auto_publishes() {
         &[Some("cargo-s3-key".to_owned())]
     );
 
-    // Host artifact list was refreshed by poll_host_once so GET /v1/fleet/hosts reports it.
     let (st, hosts_resp) =
         http_json(hub_addr, "GET", "/v1/fleet/hosts", Some(ADMIN_TOK), None).await;
     assert_eq!(st, 200);
     let cache_list = hosts_resp["hosts"][0]["cache_keys"].as_array().unwrap();
     assert!(cache_list.iter().any(|v| v == "cargo-s3-key"));
 
-    // 2. Warmup cache refresh automatically invokes POST /v1/caches/{key}/publish.
     let (st, warm_resp) = http_json(
         hub_addr,
         "POST",

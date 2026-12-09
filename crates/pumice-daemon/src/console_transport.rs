@@ -1,5 +1,3 @@
-//! Background frame reader/writer tasks and shared demux tables for [`crate::console_client::ConsoleClient`].
-
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -17,7 +15,6 @@ use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use tokio::task::AbortHandle;
 use tracing::{debug, trace, warn};
 
-/// Replenish `FlowCredit` to the guest after accumulating this many inbound Port 1 bytes.
 pub(crate) const CREDIT_REPLENISH_THRESHOLD: u32 = 64 * 1024;
 const MAX_CONCURRENT_TUNNELS: usize = 256;
 const HOST_NET_INITIAL_CREDIT: u32 = DEFAULT_NET_CREDIT;
@@ -54,7 +51,6 @@ pub enum ExecWireEvent {
     Error(ErrorCode, String),
 }
 
-/// Inbound frame routed to a pending `Copy` session.
 #[derive(Debug)]
 pub(crate) enum CopyWireEvent {
     Ack(CopyAck),
@@ -565,9 +561,6 @@ async fn run_host_tunnel(
                         if !guest_write_eof && !data.is_empty() {
                             let len_u32 = u32::try_from(data.len()).unwrap_or(u32::MAX);
                             if tcp_write.write_all(&data).await.is_err() {
-                                // Peer (e.g. pumice-proxy) closed write side early after sending an
-                                // error response like 403 Forbidden; keep draining `tcp_read` so
-                                // the guest still receives the full response.
                                 guest_write_eof = true;
                                 let _ = tcp_write.shutdown().await;
                                 continue;

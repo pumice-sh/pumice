@@ -1,6 +1,3 @@
-//! Integration tests for Wave 3 CLI features: TLS Proxy Mode 1/2, `pumice disk`
-//! subcommands & `--disk` attachment, and interactive PTY `sandbox run -it`.
-
 mod common;
 
 #[cfg(test)]
@@ -36,7 +33,6 @@ mod tests {
     async fn cli_tls_mitm_and_disk_attachment_create_fork_get_ls() {
         let server = MockServer::start().await;
 
-        // 1. Validation failures before hitting RPC.
         let bad_tls_host = run_pumice(
             &server.socket_path,
             &[
@@ -143,7 +139,6 @@ mod tests {
         .await;
         assert!(!bad_disk.status.success());
 
-        // 2. Create disk first, then attach via `--disk` with TLS Mode 1 + MITM Mode 2.
         let mk_disk = run_pumice(
             &server.socket_path,
             &[
@@ -212,7 +207,6 @@ mod tests {
         assert_eq!(created["sandbox"]["disk"]["mount_path"], "/mnt/work");
         assert_eq!(created["sandbox"]["disk"]["read_only"], true);
 
-        // 3. Human `sandbox get` and `sandbox ls` display TLS/MITM & disk info.
         let get_human = run_pumice(&server.socket_path, &["sandbox", "get", &sb_id]).await;
         assert!(get_human.status.success());
         let get_text = String::from_utf8_lossy(&get_human.stdout);
@@ -243,7 +237,6 @@ mod tests {
             "ls_text={ls_text}"
         );
 
-        // 4. Checkpoint + fork with `--upstream-tls-mode all` and `--disk` (rw).
         let ckpt_out = run_pumice(
             &server.socket_path,
             &["checkpoint", "create", &sb_id, "--name", "c0", "--json"],
@@ -282,7 +275,6 @@ mod tests {
     async fn cli_disk_subcommands_end_to_end_json_and_human() {
         let server = MockServer::start().await;
 
-        // Create with human sizes: 512M and 2G.
         let c1 = run_pumice(
             &server.socket_path,
             &[
@@ -308,7 +300,6 @@ mod tests {
         assert!(c2.status.success());
         assert!(String::from_utf8_lossy(&c2.stdout).contains("2 GiB"));
 
-        // Snapshot
         let snap = run_pumice(
             &server.socket_path,
             &["disk", "snapshot", "disk-a", "snap-1", "--json"],
@@ -320,7 +311,6 @@ mod tests {
         assert_eq!(snap_json["snapshot_id"], "snap-1");
         assert_eq!(snap_json["clone_method"], "REFLINK");
 
-        // Get (human + json)
         let get_json_out =
             run_pumice(&server.socket_path, &["disk", "get", "disk-a", "--json"]).await;
         assert!(get_json_out.status.success());
@@ -332,7 +322,6 @@ mod tests {
         let get_human_str = String::from_utf8_lossy(&get_human.stdout);
         assert!(get_human_str.contains("512 MiB") && get_human_str.contains("snap-1"));
 
-        // Clone (from snapshot)
         let clone_out = run_pumice(
             &server.socket_path,
             &[
@@ -351,7 +340,6 @@ mod tests {
         assert_eq!(clone_json["disk"]["id"], "disk-a-clone");
         assert_eq!(clone_json["clone_method"], "REFLINK");
 
-        // Rollback
         let rb_out = run_pumice(
             &server.socket_path,
             &["disk", "rollback", "disk-a", "snap-1", "--json"],
@@ -362,7 +350,6 @@ mod tests {
         assert_eq!(rb_json["disk"]["id"], "disk-a");
         assert_eq!(rb_json["clone_method"], "REFLINK");
 
-        // List (table + json)
         let ls_table = run_pumice(&server.socket_path, &["disk", "ls"]).await;
         assert!(ls_table.status.success());
         let ls_str = String::from_utf8_lossy(&ls_table.stdout);
@@ -377,7 +364,6 @@ mod tests {
         let ls_json: Value = serde_json::from_slice(&ls_json_out.stdout).unwrap();
         assert_eq!(ls_json["disks"].as_array().unwrap().len(), 3);
 
-        // Remove
         let rm_out = run_pumice(
             &server.socket_path,
             &["disk", "rm", "disk-a-clone", "--json"],
@@ -396,7 +382,6 @@ mod tests {
         let created: Value = serde_json::from_slice(&created_out.stdout).unwrap();
         let sb_id = created["sandbox"]["id"].as_str().unwrap().to_string();
 
-        // 1. Piped `-it` with explicit cols/rows/term pumps stdin -> echo -> EOF -> exit code 42.
         let mut child = Command::new(pumice_bin())
             .arg("--socket")
             .arg(&server.socket_path)
@@ -452,7 +437,6 @@ mod tests {
         assert_eq!(pty.rows, 40);
         assert_eq!(pty.term, "vt100");
 
-        // 2. Command that exits immediately even while stdin pipe stays open (must NOT hang!).
         let mut child2 = Command::new(pumice_bin())
             .arg("--socket")
             .arg(&server.socket_path)
@@ -478,7 +462,6 @@ mod tests {
         let created: Value = serde_json::from_slice(&created_out.stdout).unwrap();
         let sb_id = created["sandbox"]["id"].as_str().unwrap().to_string();
 
-        // Allocate a real host PTY pair to test termios raw mode, TIOCGWINSZ, and SIGWINCH.
         let mut master_fd: libc::c_int = -1;
         let mut slave_fd: libc::c_int = -1;
         let initial_ws = libc::winsize {
@@ -502,7 +485,6 @@ mod tests {
         let master = unsafe { OwnedFd::from_raw_fd(master_fd) };
         // SAFETY: `openpty` succeeded and returned unique owned fds.
         let slave = unsafe { OwnedFd::from_raw_fd(slave_fd) };
-        // Ensure child does not inherit `master` or extra `slave` handles across exec.
         for fd in [master.as_raw_fd(), slave.as_raw_fd()] {
             // SAFETY: `fd` is a valid open file descriptor.
             let rc_cloexec = unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
@@ -516,7 +498,6 @@ mod tests {
         // SAFETY: `tcgetattr` succeeded.
         let before_termios = unsafe { before_termios.assume_init() };
 
-        // Duplicate slave fd for stdin, stdout, stderr of child.
         let slave_in = slave.try_clone().unwrap();
         let slave_out = slave.try_clone().unwrap();
         let slave_err = slave.try_clone().unwrap();
@@ -586,11 +567,9 @@ mod tests {
             }
         }
 
-        // Wait until banner confirms `pumice` entered PTY mode with TIOCGWINSZ (111x33).
         let mut collected = Vec::new();
         read_master_until(&async_master, &mut collected, "pty=true cols=111 rows=33").await;
 
-        // Verify slave PTY is currently in raw mode (ECHO and ICANON cleared).
         let mut during_termios = std::mem::MaybeUninit::<libc::termios>::uninit();
         // SAFETY: `slave` is a valid open PTY fd.
         let rc_during = unsafe { libc::tcgetattr(slave.as_raw_fd(), during_termios.as_mut_ptr()) };
@@ -604,7 +583,6 @@ mod tests {
             during_termios.c_lflag
         );
 
-        // Resize PTY master and deliver SIGWINCH to `pumice`.
         let resized_ws = libc::winsize {
             ws_row: 48,
             ws_col: 160,
@@ -626,7 +604,6 @@ mod tests {
 
         read_master_until(&async_master, &mut collected, "[resize:160x48]").await;
 
-        // Also send raw stdin input through the PTY master and confirm echo back.
         {
             let mut guard = async_master.writable().await.unwrap();
             let written = guard
@@ -652,8 +629,6 @@ mod tests {
         }
         read_master_until(&async_master, &mut collected, "raw-pty-msg").await;
 
-        // Ask `echo-pty` to exit while the PTY master is still open so we can verify
-        // `RawTerminalGuard` restored the slave's original termios flags on exit.
         {
             let mut guard = async_master.writable().await.unwrap();
             let written = guard
@@ -684,7 +659,6 @@ mod tests {
             .unwrap();
         assert!(status.success(), "child exited with {status}");
 
-        // Verify original termios was restored on exit while master is still open!
         let mut after_termios = std::mem::MaybeUninit::<libc::termios>::uninit();
         // SAFETY: `slave` and `async_master` are still open in the test process.
         let rc_after = unsafe { libc::tcgetattr(slave.as_raw_fd(), after_termios.as_mut_ptr()) };
@@ -725,7 +699,6 @@ mod tests {
         let created: Value = serde_json::from_slice(&created_out.stdout).unwrap();
         let sb_id = created["sandbox"]["id"].as_str().unwrap().to_string();
 
-        // 1. `--json` NDJSON mode combined with `-i` interactive stdin + exit code 42.
         let mut child_json = Command::new(pumice_bin())
             .arg("--socket")
             .arg(&server.socket_path)
@@ -766,8 +739,6 @@ mod tests {
         assert_eq!(ndjson_lines[1]["exit_code"], 42);
         assert_eq!(ndjson_lines[1]["status"], "EXITED");
 
-        // 2. Flooded stdin (>1 MiB) while remote exits immediately must NOT deadlock
-        //    StdinPumpGuard.
         let mut child_flood = Command::new(pumice_bin())
             .arg("--socket")
             .arg(&server.socket_path)
@@ -794,7 +765,6 @@ mod tests {
         writer_task.abort();
         assert_eq!(out_flood.status.code(), Some(7));
 
-        // 3. External SIGINT during active raw-mode `sandbox run -it` restores termios & exits 130.
         let mut master_fd: libc::c_int = -1;
         let mut slave_fd: libc::c_int = -1;
         let ws = libc::winsize {
@@ -852,7 +822,6 @@ mod tests {
         // SAFETY: `master` is valid and non-blocking.
         let async_master = unsafe { AsyncFd::register(master) }.unwrap();
 
-        // Wait until `echo-pty` banner confirms raw mode is active.
         let mut collected = Vec::new();
         let mut buf = [0u8; 512];
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -885,7 +854,6 @@ mod tests {
             }
         }
 
-        // Send external SIGINT and verify exit code 130 + restored termios.
         // SAFETY: `pid` is our live child process.
         assert_eq!(unsafe { libc::kill(pid, libc::SIGINT) }, 0);
         let status = tokio::time::timeout(Duration::from_secs(5), child_sigint.wait())
@@ -914,7 +882,6 @@ mod tests {
         let created: Value = serde_json::from_slice(&created_out.stdout).unwrap();
         let sb_id = created["sandbox"]["id"].as_str().unwrap().to_string();
 
-        // 1. CLI flag validation: `--session` and `--detach-on-disconnect` require `-t/--tty`.
         let err_session_no_tty = run_pumice(
             &server.socket_path,
             &["sandbox", "run", &sb_id, "--session", "dev", "--", "sh"],
@@ -959,8 +926,6 @@ mod tests {
                 .contains("--detach-on-disconnect requires --session")
         );
 
-        // 2. Spawn `pumice sandbox run -it --session dev --detach-on-disconnect -- echo-pty` over a
-        //    real host PTY, write BEFORE_DETACH, then SIGINT to detach.
         let mut master_fd: libc::c_int = -1;
         let mut slave_fd: libc::c_int = -1;
         let ws = libc::winsize {
@@ -1083,7 +1048,6 @@ mod tests {
         let echoed = read_until(&async_master, "BEFORE_DETACH").await;
         assert!(echoed.contains("BEFORE_DETACH"));
 
-        // Send SIGINT to detach cleanly while keeping session alive in mock daemon.
         // SAFETY: `run_pid` is our live child process.
         assert_eq!(unsafe { libc::kill(run_pid, libc::SIGINT) }, 0);
         let run_status = tokio::time::timeout(Duration::from_secs(5), child_run.wait())
@@ -1094,7 +1058,6 @@ mod tests {
         let detach_msg = read_until(&async_master, "detached from PTY session 'dev'").await;
         assert!(detach_msg.contains("detached from PTY session 'dev'"));
 
-        // 3. `pumice sandbox sessions <id>` (human and `--json`) shows `dev` in DETACHED state.
         let mut detached_found = false;
         for _ in 0..30 {
             let sess_json_out = run_pumice(
@@ -1125,8 +1088,6 @@ mod tests {
         assert!(sess_human_str.contains("dev"));
         assert!(sess_human_str.contains("DETACHED"));
 
-        // 4. `pumice sandbox attach <id> dev --replay-bytes 4096 --cols 120 --rows 40`, then SIGINT
-        //    to detach while preserving the new 120x40 dimensions.
         let mut child_attach = Command::new(pumice_bin())
             .arg("--socket")
             .arg(&server.socket_path)
@@ -1169,8 +1130,6 @@ mod tests {
             .clone();
         assert!(resizes.contains(&(120, 40)), "resizes={resizes:?}");
 
-        // 4b. Single-axis `--cols 132` (no TTY, no `--rows`) preserves `rows=40`, then exits
-        // cleanly.
         let mut child_single = Command::new(pumice_bin())
             .arg("--socket")
             .arg(&server.socket_path)
@@ -1199,7 +1158,6 @@ mod tests {
             .clone();
         assert_eq!(resizes_single, vec![(132, 40)]);
 
-        // 4c. Reattaching to an EXITED session still replays scrollback and exits cleanly.
         let exited_attach = run_pumice(
             &server.socket_path,
             &["sandbox", "attach", &sb_id, "dev", "--replay-bytes", "64"],
@@ -1208,7 +1166,6 @@ mod tests {
         assert!(exited_attach.status.success());
         assert!(String::from_utf8_lossy(&exited_attach.stdout).contains("BEFORE_DETACH"));
 
-        // 5. `pumice sandbox close-session <id> dev --json`
         let close_out = run_pumice(
             &server.socket_path,
             &["--json", "sandbox", "close-session", &sb_id, "dev"],

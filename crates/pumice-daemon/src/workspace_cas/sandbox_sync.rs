@@ -1,5 +1,3 @@
-//! Incremental/full CAS-to-sandbox push and sandbox-to-CAS pull orchestration.
-
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -25,9 +23,7 @@ use super::{
     normalize_workspace_guest_path, run_blocking,
 };
 
-/// Maximum paths removed per `/bin/rm -rf --` invocation inside a guest.
 pub(super) const MAX_DELETE_PATHS_PER_BATCH: usize = 128;
-/// Maximum serialized argument bytes per `/bin/rm -rf --` batch (well below `MAX_FRAME_PAYLOAD`).
 const MAX_DELETE_ARG_BYTES: usize = 64 * 1024;
 
 impl WorkspaceCasManager {
@@ -91,9 +87,6 @@ impl WorkspaceCasManager {
                     base_commit,
                 })
             } else {
-                // Even on a full sync, if this sandbox path was previously synced, remove any
-                // paths deleted or type-changed since the last synced tree so stale files and
-                // conflicting entry kinds (`file <-> dir`, `symlink <-> file`) never survive.
                 let (deletes, pre_remove_paths) = if let Some(prior_tree) = prev_known_tree {
                     let plan = store
                         .plan_delta(prior_tree, target_tree)
@@ -187,8 +180,6 @@ impl WorkspaceCasManager {
             }
             commit_opts.metadata.insert("sandbox_id".to_string(), sb_id);
 
-            // Invariant I7: untrusted guest tar streams always use strict `GitDirPolicy::Protect`
-            // and bounded `CasLimits::default()`.
             let ingest = IngestOptions::default();
             let res = store
                 .commit_tar(

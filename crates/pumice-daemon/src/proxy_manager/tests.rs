@@ -1,5 +1,3 @@
-//! Unit and loopback integration tests for [`ProxyManager`], TLS/MITM validation, and hot-reload.
-
 use std::collections::HashMap;
 use std::io::Write;
 use std::net::SocketAddr;
@@ -26,9 +24,6 @@ async fn assert_proxy_closed(proxy_addr: SocketAddr) {
         match TcpStream::connect(proxy_addr).await {
             Err(_) => return,
             Ok(mut stream) => {
-                // Under parallel tests spawning subprocesses, a concurrent fork()-before-exec()
-                // can briefly hold the listening fd open. Confirm the revoked proxy never
-                // serves a response and closes promptly.
                 let _ = stream
                     .write_all(b"GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n")
                     .await;
@@ -121,7 +116,6 @@ async fn registers_injects_secret_on_allowed_host_denies_unlisted_and_revokes() 
     let mut secret_file = NamedTempFile::new().unwrap();
     writeln!(secret_file, "{real_secret}").unwrap();
 
-    // Start a local mock upstream HTTP server on 127.0.0.1.
     let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let upstream_addr = upstream.local_addr().unwrap();
     let upstream_task = tokio::spawn(async move {
@@ -129,7 +123,6 @@ async fn registers_injects_secret_on_allowed_host_denies_unlisted_and_revokes() 
         let mut req_buf = vec![0u8; 4096];
         let n = sock.read(&mut req_buf).await.unwrap();
         let req_text = String::from_utf8_lossy(&req_buf[..n]).into_owned();
-        // Echo back the Authorization header to verify response scrubbing too!
         let body = format!("seen_request={req_text}");
         let resp = format!(
             "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -163,7 +156,6 @@ async fn registers_injects_secret_on_allowed_host_denies_unlisted_and_revokes() 
     let spec = mgr.validate_config(&cfg, None).unwrap().unwrap();
     let reg = mgr.register("sb-proxy-test", spec).await.unwrap();
 
-    // Guest env MUST contain proxy URLs and opaque placeholder, NEVER real secret!
     let placeholder = reg.guest_env.get("OPENAI_API_KEY").unwrap().clone();
     assert!(placeholder.starts_with("pumice_secret_"));
     assert_ne!(placeholder, real_secret);
@@ -183,7 +175,6 @@ async fn registers_injects_secret_on_allowed_host_denies_unlisted_and_revokes() 
         .parse()
         .unwrap();
 
-    // 1. Default-deny: non-allowlisted host is rejected with 403.
     let mut denied_stream = TcpStream::connect(proxy_addr).await.unwrap();
     denied_stream
         .write_all(
@@ -203,8 +194,6 @@ async fn registers_injects_secret_on_allowed_host_denies_unlisted_and_revokes() 
     );
     assert!(!denied_resp.contains(real_secret));
 
-    // 2. Allowlisted upstream receives injected real secret; echoed response is scrubbed back
-    //    to the opaque placeholder before returning to guest.
     let mut ok_stream = TcpStream::connect(proxy_addr).await.unwrap();
     ok_stream
         .write_all(
@@ -234,7 +223,6 @@ async fn registers_injects_secret_on_allowed_host_denies_unlisted_and_revokes() 
         "upstream did not receive injected real secret: {upstream_seen}"
     );
 
-    // 3. Unregister revokes profile and closes listener.
     mgr.unregister("sb-proxy-test").await;
     assert!(!mgr.is_registered("sb-proxy-test"));
     assert_eq!(mgr.active_count(), 0);
@@ -245,7 +233,6 @@ async fn registers_injects_secret_on_allowed_host_denies_unlisted_and_revokes() 
 async fn validates_tls_and_mitm_modes_and_never_leaks_private_ca_key() {
     let mgr = ProxyManager::new(DEFAULT_PROXY_BIND_ADDR, None);
 
-    // Reject upstream_tls_hosts unless MATCHED_HOSTS.
     for mode in [
         ProxyUpstreamTlsMode::Unspecified,
         ProxyUpstreamTlsMode::AllAllowlisted,
@@ -265,7 +252,6 @@ async fn validates_tls_and_mitm_modes_and_never_leaks_private_ca_key() {
         assert!(matches!(err, SandboxError::InvalidArgument(_)));
     }
 
-    // Require upstream_tls_hosts non-empty when MATCHED_HOSTS.
     assert!(matches!(
         mgr.validate_config(
             &NetworkConfig {
@@ -280,7 +266,6 @@ async fn validates_tls_and_mitm_modes_and_never_leaks_private_ca_key() {
         SandboxError::InvalidArgument(_)
     ));
 
-    // Reject mitm_hosts or mitm_ca_guest_path unless enable_mitm is true.
     assert!(matches!(
         mgr.validate_config(
             &NetworkConfig {
@@ -308,7 +293,6 @@ async fn validates_tls_and_mitm_modes_and_never_leaks_private_ca_key() {
         SandboxError::InvalidArgument(_)
     ));
 
-    // Reject relative, traversal, trailing-slash, or unnormalized mitm_ca_guest_path.
     for bad_path in [
         "relative/ca.pem",
         "/etc/../ca.pem",
@@ -337,7 +321,6 @@ async fn validates_tls_and_mitm_modes_and_never_leaks_private_ca_key() {
         );
     }
 
-    // Valid Mode 1 + Mode 2 registration generates public cert PEM only (no private key).
     let spec = mgr
         .validate_config(
             &NetworkConfig {
@@ -450,7 +433,6 @@ async fn update_network_and_reload_secrets_hot_swap_without_restarting_listener(
         .parse()
         .unwrap();
 
-    // Initially port_b is denied (403).
     let mut s = TcpStream::connect(proxy_addr).await.unwrap();
     s.write_all(
         format!(
@@ -463,7 +445,6 @@ async fn update_network_and_reload_secrets_hot_swap_without_restarting_listener(
     let resp = read_http_response(&mut s).await;
     assert!(resp.starts_with("HTTP/1.1 403"), "got: {resp}");
 
-    // 1. Hot-update allowlist to allow port_b too; listener port & placeholder must stay identical!
     let updated_cfg = NetworkConfig {
         enabled: true,
         allowed_hosts: vec![format!("127.0.0.1:{port_a}"), format!("127.0.0.1:{port_b}")],
@@ -479,7 +460,6 @@ async fn update_network_and_reload_secrets_hot_swap_without_restarting_listener(
     assert_eq!(reg2.info.proxy_url, orig_proxy_url);
     assert_eq!(reg2.guest_env.get("API_KEY"), Some(&orig_placeholder));
 
-    // Now port_b succeeds on the SAME proxy_addr and injects v1 secret!
     let mut s2 = TcpStream::connect(proxy_addr).await.unwrap();
     s2.write_all(
         format!(
@@ -494,14 +474,12 @@ async fn update_network_and_reload_secrets_hot_swap_without_restarting_listener(
     assert!(!resp2.contains("sk-secret-v1-alpha"));
     assert!(resp2.contains(&orig_placeholder));
 
-    // 2. Rotate host secret file and call reload_secrets(empty) -> same placeholder, new value!
     std::fs::write(secret_file.path(), "sk-secret-v2-beta\n").unwrap();
     let (reg3, reloaded) = mgr.reload_secrets("sb-hot", &[], None).await.unwrap();
     assert_eq!(reloaded, vec!["API_KEY".to_string()]);
     assert_eq!(reg3.info.proxy_url, orig_proxy_url);
     assert_eq!(reg3.guest_env.get("API_KEY"), Some(&orig_placeholder));
 
-    // Verify invalid reload leaves existing secret intact (fail-safe atomic reload).
     let bad_secret_err = mgr
         .reload_secrets(
             "sb-hot",
@@ -517,14 +495,12 @@ async fn update_network_and_reload_secrets_hot_swap_without_restarting_listener(
         .unwrap_err();
     assert!(matches!(bad_secret_err, SandboxError::InvalidArgument(_)));
 
-    // Reload on unregistered sandbox fails with FailedPrecondition.
     let unreg_err = mgr
         .reload_secrets("sb-missing", &[], None)
         .await
         .unwrap_err();
     assert!(matches!(unreg_err, SandboxError::FailedPrecondition(_)));
 
-    // 3. Disabling network via update_network revokes profile and closes listener.
     let disabled = mgr
         .update_network(
             "sb-hot",
@@ -554,7 +530,6 @@ async fn update_network_mitm_toggle_preserves_ca_pem_and_rollback_restores_state
         Arc::new(SystemResolver::default()),
     );
 
-    // Start disabled -> snapshot is None -> update to MITM -> rollback unregisters cleanly.
     assert!(mgr.snapshot_network("sb-mitm").unwrap().is_none());
     let mitm_cfg = NetworkConfig {
         enabled: true,
@@ -574,7 +549,6 @@ async fn update_network_mitm_toggle_preserves_ca_pem_and_rollback_restores_state
     assert!(!mgr.is_registered("sb-mitm"));
     assert_eq!(mgr.active_count(), 0);
 
-    // Register non-MITM first (`enable_mitm = false`).
     let non_mitm_cfg = NetworkConfig {
         enabled: true,
         allowed_hosts: vec!["example.com:443".to_string()],
@@ -585,7 +559,6 @@ async fn update_network_mitm_toggle_preserves_ca_pem_and_rollback_restores_state
     let snap_non_mitm = mgr.snapshot_network("sb-mitm").unwrap();
     assert!(snap_non_mitm.is_some());
 
-    // `false -> true`: spawns MITM listener with valid CA PEM, and rollback restores non-MITM.
     let out_en = mgr
         .update_network("sb-mitm", &mitm_cfg, None)
         .await
@@ -611,7 +584,6 @@ async fn update_network_mitm_toggle_preserves_ca_pem_and_rollback_restores_state
         vec!["example.com:443".to_string()]
     );
 
-    // Now enable MITM -> disable MITM -> re-enable MITM: listener is reused and PEM MUST stay valid!
     let out_on1 = mgr
         .update_network("sb-mitm", &mitm_cfg, None)
         .await

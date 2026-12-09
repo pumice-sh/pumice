@@ -378,7 +378,6 @@ pub(crate) async fn run_fleet_soak(cfg: FleetSoakConfig) -> Result<FleetSoakRepo
     }
     drain_task.await?;
 
-    // Exercise short-TTL expiration & reaper cleanup with zero manual DELETE.
     for i in 0..cfg.ttl_reap_count {
         let (st, val) = http_json(
             hub_addr,
@@ -405,7 +404,6 @@ pub(crate) async fn run_fleet_soak(cfg: FleetSoakConfig) -> Result<FleetSoakRepo
         reaped_leases = reap_expired_leases_once(&hub_state).await;
     }
 
-    // Settle client sockets before sampling final FDs.
     tokio::time::sleep(Duration::from_millis(80)).await;
     let fd_after = snapshot_fd_targets(std::process::id())?.len();
     let fd_delta = signed_delta_usize(fd_after, fd_before);

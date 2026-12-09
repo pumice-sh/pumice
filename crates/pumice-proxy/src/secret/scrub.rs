@@ -1,5 +1,3 @@
-//! Upstream HTTP response and diagnostic text secret scrubbing plus encoding helpers.
-
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 
@@ -84,8 +82,6 @@ impl SecretVault {
                     }
                     prefix
                 });
-                // Fail closed if rewritten bytes cannot be represented as a HeaderValue: NEVER
-                // fall back to returning the unscrubbed original header value.
                 let hv = HeaderValue::from_bytes(&current)
                     .unwrap_or_else(|_| HeaderValue::from_static("[REDACTED]"));
                 buf.push((name.clone(), hv));

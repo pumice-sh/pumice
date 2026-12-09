@@ -1,5 +1,3 @@
-//! HTTP target parsing, `Host` validation, header sanitization, and static error responses.
-
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::net::IpAddr;

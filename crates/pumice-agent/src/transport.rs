@@ -15,7 +15,6 @@ use std::{io, thread};
 
 use pumice_proto::wire::{Frame, HEADER_LEN, MAX_FRAME_LEN, WIRE_MAGIC, WireError};
 
-/// Maximum buffered RX bytes retained before resetting on pathological garbage.
 const MAX_RX_BUFFER: usize = MAX_FRAME_LEN * 2;
 
 /// Non-blocking framed byte-stream channel backed by a file descriptor.
@@ -258,12 +257,10 @@ impl PortChannel {
                 Ok(None) => break,
                 Err(err) => {
                     errors.push(err);
-                    // Resynchronize to the next WIRE_MAGIC boundary after the current byte.
                     offset += 1;
                     if let Some(next_magic) = find_magic(&self.rx_buf[offset..]) {
                         offset += next_magic;
                     } else {
-                        // Keep at most 1 trailing byte in case it's the first byte of WIRE_MAGIC.
                         let keep = usize::from(!self.rx_buf.is_empty());
                         offset = self.rx_buf.len().saturating_sub(keep);
                         break;
@@ -275,7 +272,6 @@ impl PortChannel {
         if offset > 0 {
             self.rx_buf.drain(..offset);
         }
-        // Shrink pathological growth after draining.
         if self.rx_buf.is_empty() && self.rx_buf.capacity() > HEADER_LEN * 1024 {
             self.rx_buf.shrink_to(8192);
         }
@@ -370,13 +366,11 @@ mod tests {
         let b1 = f1.encode().unwrap();
         let b2 = f2.encode().unwrap();
 
-        // Write partial first frame.
         host.write_all(&b1[..10]).unwrap();
         let (frames, errs) = ch.read_frames();
         assert!(frames.is_empty());
         assert!(errs.is_empty());
 
-        // Write rest of f1 + garbage + f2.
         host.write_all(&b1[10..]).unwrap();
         host.write_all(&[0xDE, 0xAD, 0xBE, 0xEF]).unwrap();
         host.write_all(&b2).unwrap();

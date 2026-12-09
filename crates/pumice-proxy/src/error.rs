@@ -1,8 +1,3 @@
-//! Domain error types for `pumice-proxy`.
-//!
-//! Error messages intentionally never include secret values so credentials cannot leak into logs,
-//! HTTP error responses, or stack traces.
-
 use std::net::IpAddr;
 use std::path::PathBuf;
 

@@ -146,17 +146,12 @@ pub fn flatten_oci_source(
         return flatten_archive_tar(candidate, source, dest_rootfs, work_dir);
     }
 
-    // Fall back to container engine export (`docker save`, then `podman save`).
     let tar_path = export_with_available_engine(source, work_dir)?;
     flatten_archive_tar(&tar_path, source, dest_rootfs, work_dir)
 }
 
-/// Resolve a relative path strictly inside `rootfs`, following both relative and absolute
-/// symlinks relative to `rootfs` so host filesystem paths are never touched.
-///
-/// When `create_missing` is true, non-existent path components are created as directories.
-pub fn resolve_in_rootfs(rootfs: &Path, rel_path: &Path, create_missing: bool) -> Result<PathBuf> {
-    let mut queue: Vec<String> = Vec::new();
+fn parse_rootfs_components(rel_path: &Path) -> Result<Vec<String>> {
+    let mut queue = Vec::new();
     for comp in rel_path.components() {
         match comp {
             Component::Normal(s) => queue.push(s.to_string_lossy().into_owned()),
@@ -169,7 +164,41 @@ pub fn resolve_in_rootfs(rootfs: &Path, rel_path: &Path, create_missing: bool) -
             }
         }
     }
+    Ok(queue)
+}
 
+fn expand_rootfs_symlink(
+    target: &Path,
+    queue: &mut Vec<String>,
+    idx: &mut usize,
+    resolved: &mut Vec<String>,
+) -> Result<()> {
+    let mut expanded = Vec::new();
+    if target.is_absolute() {
+        resolved.clear();
+    }
+    for comp in target.components() {
+        match comp {
+            Component::Normal(s) => expanded.push(s.to_string_lossy().into_owned()),
+            Component::ParentDir => expanded.push("..".to_string()),
+            Component::CurDir | Component::RootDir => {}
+            Component::Prefix(_) => {
+                bail!("unsupported symlink target '{}'", target.display());
+            }
+        }
+    }
+    expanded.extend_from_slice(&queue[*idx..]);
+    *queue = expanded;
+    *idx = 0;
+    Ok(())
+}
+
+/// Resolve a relative path strictly inside `rootfs`, following both relative and absolute
+/// symlinks relative to `rootfs` so host filesystem paths are never touched.
+///
+/// When `create_missing` is true, non-existent path components are created as directories.
+pub fn resolve_in_rootfs(rootfs: &Path, rel_path: &Path, create_missing: bool) -> Result<PathBuf> {
+    let mut queue = parse_rootfs_components(rel_path)?;
     let mut resolved: Vec<String> = Vec::new();
     let mut hops = 0usize;
     let mut idx = 0usize;
@@ -196,23 +225,7 @@ pub fn resolve_in_rootfs(rootfs: &Path, rel_path: &Path, create_missing: bool) -
                 }
                 let target = fs::read_link(&candidate)
                     .with_context(|| format!("failed to read symlink {}", candidate.display()))?;
-                let mut expanded: Vec<String> = Vec::new();
-                if target.is_absolute() {
-                    resolved.clear();
-                }
-                for comp in target.components() {
-                    match comp {
-                        Component::Normal(s) => expanded.push(s.to_string_lossy().into_owned()),
-                        Component::ParentDir => expanded.push("..".to_string()),
-                        Component::CurDir | Component::RootDir => {}
-                        Component::Prefix(_) => {
-                            bail!("unsupported symlink target '{}'", target.display());
-                        }
-                    }
-                }
-                expanded.extend_from_slice(&queue[idx..]);
-                queue = expanded;
-                idx = 0;
+                expand_rootfs_symlink(&target, &mut queue, &mut idx, &mut resolved)?;
             }
             Ok(meta) if meta.is_dir() => {
                 ensure_owner_rwx(&candidate)?;
@@ -220,8 +233,6 @@ pub fn resolve_in_rootfs(rootfs: &Path, rel_path: &Path, create_missing: bool) -
             }
             Ok(_) => {
                 if create_missing {
-                    // Upper OCI layer is creating a directory (or child under a directory) where a
-                    // lower layer had a regular file or special entry: replace it with a directory.
                     remove_path_if_exists(&candidate)?;
                     fs::create_dir(&candidate).with_context(|| {
                         format!("failed to create directory {}", candidate.display())
@@ -265,24 +276,8 @@ pub fn resolve_in_rootfs(rootfs: &Path, rel_path: &Path, create_missing: bool) -
     Ok(build_rootfs_path(rootfs, &resolved, None))
 }
 
-/// Resolve an existing directory path strictly inside `rootfs` (following symlinks confined to
-/// `rootfs`). Returns `Ok(None)` if any path component does not exist or resolves to a
-/// non-directory (e.g., a lower-layer regular file being replaced by an upper-layer directory).
 fn resolve_existing_dir_in_rootfs(rootfs: &Path, rel_path: &Path) -> Result<Option<PathBuf>> {
-    let mut queue: Vec<String> = Vec::new();
-    for comp in rel_path.components() {
-        match comp {
-            Component::Normal(s) => queue.push(s.to_string_lossy().into_owned()),
-            Component::CurDir | Component::RootDir => {}
-            Component::ParentDir | Component::Prefix(_) => {
-                bail!(
-                    "unsafe path traversal component in '{}'",
-                    rel_path.display()
-                );
-            }
-        }
-    }
-
+    let mut queue = parse_rootfs_components(rel_path)?;
     let mut resolved: Vec<String> = Vec::new();
     let mut hops = 0usize;
     let mut idx = 0usize;
@@ -309,23 +304,7 @@ fn resolve_existing_dir_in_rootfs(rootfs: &Path, rel_path: &Path) -> Result<Opti
                 }
                 let target = fs::read_link(&candidate)
                     .with_context(|| format!("failed to read symlink {}", candidate.display()))?;
-                let mut expanded: Vec<String> = Vec::new();
-                if target.is_absolute() {
-                    resolved.clear();
-                }
-                for comp in target.components() {
-                    match comp {
-                        Component::Normal(s) => expanded.push(s.to_string_lossy().into_owned()),
-                        Component::ParentDir => expanded.push("..".to_string()),
-                        Component::CurDir | Component::RootDir => {}
-                        Component::Prefix(_) => {
-                            bail!("unsupported symlink target '{}'", target.display());
-                        }
-                    }
-                }
-                expanded.extend_from_slice(&queue[idx..]);
-                queue = expanded;
-                idx = 0;
+                expand_rootfs_symlink(&target, &mut queue, &mut idx, &mut resolved)?;
             }
             Ok(meta) if meta.is_dir() => {
                 ensure_owner_rwx(&candidate)?;
@@ -373,7 +352,6 @@ pub fn make_tree_owner_writable(root: &Path) {
 
 /// Restore deferred directory permissions recorded during layer flattening.
 pub fn apply_deferred_dir_modes(rootfs: &Path, dir_modes: &BTreeMap<PathBuf, u32>) {
-    // Apply deepest directories first so making a parent read-only does not block its children.
     let mut entries: Vec<(&PathBuf, u32)> = dir_modes.iter().map(|(p, &m)| (p, m)).collect();
     entries.sort_by(|a, b| {
         b.0.components()
@@ -527,8 +505,6 @@ fn unpack_outer_archive(tar_path: &Path, dest: &Path) -> Result<()> {
                         .components()
                         .any(|c| matches!(c, Component::ParentDir))
                 {
-                    // Allow safe intra-archive relative symlinks like `blobs/sha256/...`; reject
-                    // escapes.
                     let resolved =
                         resolve_relative_within(dest, out_path.parent().unwrap_or(dest), &target)?;
                     if let Some(parent) = out_path.parent() {
@@ -725,7 +701,6 @@ fn select_platform_descriptor(descriptors: &[OciDescriptor]) -> Option<&OciDescr
         .filter(|d| !is_attestation_or_unknown_descriptor(d))
         .collect();
 
-    // 1. Exact host platform match (`linux/<host_oci_arch>`).
     if let Some(found) = candidates.iter().copied().find(|d| {
         d.platform.as_ref().is_some_and(|p| {
             (p.os.is_empty() || p.os == "linux")
@@ -743,7 +718,6 @@ fn select_platform_descriptor(descriptors: &[OciDescriptor]) -> Option<&OciDescr
         return Some(found);
     }
 
-    // 3. Single-arch manifest without an explicit platform block (verified later via config JSON).
     candidates.into_iter().find(|d| d.platform.is_none())
 }
 
@@ -907,7 +881,6 @@ fn apply_layer_tar(
     stats: &mut FlattenStats,
     dir_modes: &mut BTreeMap<PathBuf, u32>,
 ) -> Result<()> {
-    // Pass 1: apply whiteouts against lower layers before extracting this layer's entries.
     {
         let reader = open_maybe_compressed(layer_path)?;
         let mut archive = Archive::new(reader);
@@ -935,7 +908,6 @@ fn apply_layer_tar(
         }
     }
 
-    // Pass 2: extract non-whiteout entries.
     let reader = open_maybe_compressed(layer_path)?;
     let mut archive = Archive::new(reader);
     for entry_res in archive.entries()? {
@@ -1001,8 +973,6 @@ fn apply_layer_tar(
                     )
                 })?;
                 let target_parent_rel = target_rel.parent().unwrap_or_else(|| Path::new(""));
-                // Resolve only parent directories so a hardlink to a symlink links the symlink
-                // itself rather than dereferencing its (possibly dangling) target.
                 let resolved_target =
                     resolve_in_rootfs(rootfs, target_parent_rel, false)?.join(target_name);
                 if paths_refer_to_same_entry(&dest, &resolved_target) {
@@ -1377,7 +1347,6 @@ mod tests {
             Some("prod")
         );
 
-        // usr-merge absolute symlink stayed confined inside rootfs!
         assert!(
             fs::symlink_metadata(rootfs.join("sbin"))
                 .unwrap()
@@ -1388,7 +1357,6 @@ mod tests {
             fs::read_to_string(rootfs.join("usr/sbin/tool")).unwrap(),
             "#!/bin/sh\necho ok\n"
         );
-        // Whiteouts removed lower-layer files, preserved new layer files.
         assert!(!rootfs.join("etc/delete-me.txt").exists());
         assert!(!rootfs.join("opt/old/a.txt").exists());
         assert!(!rootfs.join("opt/old/b.txt").exists());
@@ -1406,7 +1374,6 @@ mod tests {
     fn rejects_parent_dir_traversal_in_layer() {
         let tmp = tempfile::tempdir().unwrap();
         let bad_layer = tmp.path().join("bad.tar");
-        // Craft a raw GNU tar header bypassing `tar::Builder`'s path check.
         let mut hdr = Header::new_gnu();
         let raw_name = b"../escape.txt";
         hdr.as_gnu_mut().unwrap().name[..raw_name.len()].copy_from_slice(raw_name);
@@ -1449,14 +1416,12 @@ mod tests {
         );
         let layer2 = make_tar_bytes(
             &[
-                // Self-hardlink via usr-merge symlink: must not delete usr/sbin/busybox!
                 (
                     "sbin/busybox",
                     EntryType::Link,
                     b"",
                     Some("usr/sbin/busybox"),
                 ),
-                // Hardlink to a dangling symlink: must link the symlink inode itself!
                 ("usr/bin/b", EntryType::Link, b"", Some("usr/bin/a")),
             ],
             false,
@@ -1505,7 +1470,6 @@ mod tests {
                 ("etc/foo/.wh..wh..opq", EntryType::Regular, b"", None),
                 ("etc/foo", EntryType::Directory, b"", None),
                 ("etc/foo/inside.txt", EntryType::Regular, b"now-dir", None),
-                // Direct child without explicit parent directory header in tar.
                 ("etc/bar/direct.txt", EntryType::Regular, b"replaced", None),
             ],
             false,
@@ -1616,8 +1580,6 @@ mod tests {
         assert_eq!(out.config.oci_digest, format!("sha256:{good_man_sha}"));
         assert_eq!(out.config.working_dir.as_deref(), Some("/work"));
 
-        // Index with ONLY foreign architecture must be rejected instead of silently building an
-        // unbootable image.
         let foreign_idx = serde_json::json!({
             "schemaVersion": 2,
             "manifests": [{
@@ -1685,7 +1647,6 @@ mod tests {
         apply_layer_tar(&zst_path, &rootfs, &mut stats, &mut dir_modes).unwrap();
         apply_deferred_dir_modes(&rootfs, &dir_modes);
 
-        // Both the 0000 file and 0000 dir must remain readable by unprivileged `mke2fs -d`.
         assert_eq!(
             fs::read_to_string(rootfs.join("etc/shadow")).unwrap(),
             "root::"

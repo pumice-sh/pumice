@@ -322,8 +322,6 @@ pub(crate) async fn run_gate1_control_plane(
     c0_mem: &Path,
     params: &BenchParams,
 ) -> Result<Gate1Result> {
-    // 1a. Measure raw VMM <-> pumice-agent control-plane Ping/Pong RTT on a live musl Firecracker
-    // loaded from C0 (default production seccomp) over ctrl.sock.
     let fc_bin = vmm_bin.to_path_buf();
     let snap = c0_snap.to_path_buf();
     let mem = c0_mem.to_path_buf();
@@ -442,7 +440,6 @@ pub(crate) async fn run_gate1_control_plane(
                 }
             };
 
-            // Warm up 25 pings so guest/host caches and VirtioConsole adaptive spin window are hot.
             for i in 1..=25u64 {
                 do_ping(i)?;
             }
@@ -460,7 +457,6 @@ pub(crate) async fn run_gate1_control_plane(
 
     let ping_rtt_us = LatencyStats::from_samples(ping_samples_us)?;
 
-    // 1b. Measure minimal `/bin/echo ok` end-to-end over pumiced UDS gRPC.
     let forked = client
         .fork_sandbox(ForkSandboxRequest {
             checkpoint_id: checkpoint_id.to_string(),
@@ -524,9 +520,7 @@ pub(crate) async fn run_gate2_warm_fork(
     let mut fork_only = Vec::with_capacity(params.fork_runs);
     let mut fork_to_exec = Vec::with_capacity(params.fork_runs);
 
-    // 2 warmup iterations + measured iterations.
     for iter in 0..(params.fork_runs + 2) {
-        // Let background SpareVmmPool replenish between iterations.
         tokio::time::sleep(Duration::from_millis(80)).await;
 
         let t0 = Instant::now();
@@ -603,7 +597,6 @@ pub(crate) async fn run_gate3_rollback(
         let mut grpc_samples = Vec::with_capacity(params.rollback_runs);
         let mut pages_sum = 0u64;
 
-        // 1 warmup + N measured iterations per working set size.
         for iter in 0..(params.rollback_runs + 1) {
             let dirty_cmd = format!(
                 "dd if=/dev/zero of=/tmp/dirty.bin bs=1M count={dirty_mib} 2>/dev/null && \
@@ -626,7 +619,6 @@ pub(crate) async fn run_gate3_rollback(
                 .into_inner();
             let grpc_us = t0.elapsed().as_secs_f64() * 1_000_000.0;
 
-            // Verify dirty page count reflects the actual working set (>= 80% of dirty_mib).
             let expected_min_pages = u64::try_from(dirty_mib * 200).unwrap_or(1);
             if rb.dirty_pages_discarded < expected_min_pages {
                 bail!(
@@ -635,7 +627,6 @@ pub(crate) async fn run_gate3_rollback(
                 );
             }
 
-            // Verify filesystem, stray process removal, and C0 pre-warmed daemon survival.
             let verify_out = run_command_ok(
                 client,
                 &forked.id,
@@ -685,10 +676,8 @@ pub(crate) async fn run_gate3_rollback(
     Ok(Gate3Result { sets, passed })
 }
 
-/// Read total CPU time (in seconds) consumed across all threads of `pid`.
-///
-/// Prefers nanosecond-exact `/proc/<pid>/task/*/schedstat` (field 1 = `sum_exec_runtime` ns) to
-/// avoid 10 ms jiffy quantization cliffs over 5s windows, falling back to `/proc/<pid>/stat`.
+// Prefers nanosecond-exact `/proc/<pid>/task/*/schedstat` (field 1 = `sum_exec_runtime` ns) to
+// avoid 10 ms jiffy quantization cliffs over 5s windows, falling back to `/proc/<pid>/stat`.
 fn read_proc_cpu_secs(pid: u32) -> Result<f64> {
     let task_dir = format!("/proc/{pid}/task");
     if let Ok(entries) = std::fs::read_dir(&task_dir) {
@@ -751,7 +740,6 @@ pub(crate) async fn run_gate4_idle_cpu(
         .sandbox
         .context("empty ForkSandboxResponse")?;
 
-    // Trigger one command, then allow adaptive spin window (200us) & guest timers to settle.
     let _ = run_command_ok(client, &sb.id, vec!["/bin/echo".into(), "warm".into()]).await?;
     tokio::time::sleep(Duration::from_millis(500)).await;
 
@@ -764,7 +752,6 @@ pub(crate) async fn run_gate4_idle_cpu(
     let cpu_secs = (cpu_after - cpu_before).max(0.0);
     let cpu_percent = (cpu_secs / elapsed_secs) * 100.0;
 
-    // Confirm sandbox wakes cleanly after parking.
     let wake_out = run_command_ok(client, &sb.id, vec!["/bin/echo".into(), "awake".into()]).await?;
     let wakeup_ok = wake_out.trim() == "awake";
 
@@ -822,7 +809,6 @@ pub(crate) async fn run_gate5_concurrent_siblings(
 ) -> Result<Gate5Result> {
     const N: usize = 16;
 
-    // Fork 16 sibling sandboxes concurrently.
     let mut fork_set = tokio::task::JoinSet::new();
     for idx in 0..N {
         let sock = sock_path.to_path_buf();
@@ -853,7 +839,6 @@ pub(crate) async fn run_gate5_concurrent_siblings(
     }
     siblings.sort_by_key(|(idx, _, _)| *idx);
 
-    // Concurrently write unique markers and read/verify strict isolation across all 16 siblings.
     let mut write_set = tokio::task::JoinSet::new();
     for &(idx, ref sb_id, _) in &siblings {
         let sock = sock_path.to_path_buf();
@@ -908,7 +893,6 @@ pub(crate) async fn run_gate5_concurrent_siblings(
         res??;
     }
 
-    // Measure host RAM sharing via /proc/<pid>/smaps_rollup across all 16 live sibling VMMs.
     let mut rss_sum = 0.0f64;
     let mut pss_sum = 0.0f64;
     let mut shared_sum = 0.0f64;
@@ -931,7 +915,6 @@ pub(crate) async fn run_gate5_concurrent_siblings(
         1.0
     };
 
-    // Clean up all 16 siblings cleanly.
     let mut rm_client = connect_uds(sock_path).await?;
     for (_, sb_id, _) in siblings {
         rm_client

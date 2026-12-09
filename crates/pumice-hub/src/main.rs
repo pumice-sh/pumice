@@ -1,5 +1,3 @@
-//! Entrypoint for the `pumice-hub` multi-host microVM fleet control plane binary.
-
 use std::process::ExitCode;
 
 use clap::Parser;

@@ -39,9 +39,7 @@ pub const API_SOCK_NAME: &str = "api.sock";
 pub const CTRL_SOCK_NAME: &str = "ctrl.sock";
 /// Default VirtioConsole host spin window in microseconds.
 pub const DEFAULT_SPIN_WINDOW_US: u64 = 200;
-/// Bounded ring-buffer capacity for captured VMM serial/stderr logs (64 KiB).
 const SERIAL_TAIL_CAP: usize = 64 * 1024;
-/// Maximum time to wait for Firecracker's API socket to become connectable after spawn.
 const API_SOCK_READY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Optional virtio-blk data drive attached during cold boot (`/drives/data`).
@@ -193,9 +191,6 @@ impl VmmProcess {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
 
-        // On hybrid x86 CPUs (e.g. Intel P+E+LP-E), compute an optional affinity mask excluding
-        // no-L3-cache low-power island cores (`max_freq < 60%` of host peak) while strictly
-        // respecting the process's existing cgroup/taskset affinity mask.
         let perf_cpu_mask = compute_non_lpe_cpu_mask();
 
         // SAFETY: `pre_exec` runs between `fork` and `exec` and invokes only async-signal-safe
@@ -316,8 +311,6 @@ impl VmmProcess {
                 );
             }
             if let Ok(stream) = UnixStream::connect(&self.api_sock).await {
-                // Keep the already-connected UDS stream alive in `VmmApiClient` so the very first
-                // API request skips an extra `connect()`/`accept()` round-trip.
                 self.api_client.seed_stream(stream).await;
                 return Ok(());
             }
@@ -909,7 +902,6 @@ mod tests {
         ];
         assert_eq!(select_non_lpe_cpus(&homogeneous), None);
 
-        // Meteor/Arrow Lake style P + E + LP-E topology: prefers >=4 P-cores.
         let hybrid_p_e_lpe = vec![
             (0, 5_100_000),
             (1, 5_100_000),
@@ -922,7 +914,6 @@ mod tests {
         ];
         assert_eq!(select_non_lpe_cpus(&hybrid_p_e_lpe), Some(vec![0, 1, 2, 3]));
 
-        // Restricted cgroup with only 2 P-cores + 2 E-cores + 2 LP-E cores: excludes LP-E cores.
         let fewer_p = vec![
             (0, 5_100_000),
             (1, 5_100_000),
@@ -997,7 +988,6 @@ mod tests {
             format!("{}\n", proc.pid())
         );
 
-        // Remove simulated control files so `rmdir` succeeds like kernel cgroupfs after reaping.
         for f in ["cpu.max", "memory.max", "cgroup.procs"] {
             fs::remove_file(sb_dir.join(f)).unwrap();
         }

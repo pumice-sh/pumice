@@ -58,7 +58,6 @@ pub const MAX_NET_DATA_CHUNK: usize = 64 * 1024;
 /// Default guest loopback HTTP proxy port (`127.0.0.1:3128`).
 pub const DEFAULT_PROXY_LISTEN_PORT: u16 = 3128;
 
-/// Defensive cap on collection counts inside decoded control payloads.
 const MAX_COLLECTION_LEN: usize = 4096;
 
 /// Errors produced when encoding, decoding, or validating wire frames and payloads.
@@ -115,7 +114,6 @@ impl std::error::Error for WireError {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum MsgType {
-    // Port 0: Control (`pumice.ctrl`, /dev/vport0p0)
     AgentReady = 0x01,
     Ping = 0x02,
     Pong = 0x03,
@@ -128,7 +126,6 @@ pub enum MsgType {
     PtyResize = 0x0A,
     Error = 0x0F,
 
-    // Port 1: Data (`pumice.data`, /dev/vport0p1)
     ExecStdout = 0x20,
     ExecStderr = 0x21,
     CopyChunk = 0x22,
@@ -383,10 +380,6 @@ impl Frame {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Little-endian binary reader/writer helpers for structured control payloads
-// ---------------------------------------------------------------------------
-
 struct Reader<'a> {
     buf: &'a [u8],
     pos: usize,
@@ -476,10 +469,6 @@ fn write_count(out: &mut Vec<u8>, count: usize) -> Result<(), WireError> {
     out.extend_from_slice(&len.to_le_bytes());
     Ok(())
 }
-
-// ---------------------------------------------------------------------------
-// Port 0 Control Payloads
-// ---------------------------------------------------------------------------
 
 /// `MsgType::AgentReady` (guest -> host)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -994,10 +983,6 @@ impl ErrorPayload {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Port 1 Data Payloads
-// ---------------------------------------------------------------------------
-
 /// `MsgType::FlowCredit` (bidirectional on Port 1)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FlowCredit {
@@ -1488,7 +1473,6 @@ mod tests {
         let f1_len = wire.len();
         f2.encode_into(&mut wire).unwrap();
 
-        // Any prefix strictly shorter than f1 must return Ok(None)
         for cut in 0..f1_len {
             assert_eq!(Frame::decode_stream(&wire[..cut]).unwrap(), None);
         }
@@ -1504,7 +1488,6 @@ mod tests {
 
     #[test]
     fn rejects_malformed_and_oversized_frames() {
-        // Bad magic
         let mut raw = FrameHeader::new(MsgType::Ping, 0, 0, 0, 8).encode();
         raw[0] = 0x00;
         assert!(matches!(
@@ -1512,7 +1495,6 @@ mod tests {
             Err(WireError::InvalidMagic(_))
         ));
 
-        // Bad version
         let mut raw = FrameHeader::new(MsgType::Ping, 0, 0, 0, 8).encode();
         raw[2] = 99;
         assert_eq!(
@@ -1520,7 +1502,6 @@ mod tests {
             Err(WireError::UnsupportedVersion(99))
         );
 
-        // Unknown msg_type
         let mut raw = FrameHeader::new(MsgType::Ping, 0, 0, 0, 8).encode();
         raw[3] = 0xFE;
         assert_eq!(
@@ -1528,7 +1509,6 @@ mod tests {
             Err(WireError::UnknownMsgType(0xFE))
         );
 
-        // Oversized payload (> 256 KiB)
         let mut raw = FrameHeader::new(MsgType::CopyChunk, 0, 0, 0, 0).encode();
         raw[24..28].copy_from_slice(&(MAX_FRAME_PAYLOAD + 1).to_le_bytes());
         assert_eq!(
@@ -1536,7 +1516,6 @@ mod tests {
             Err(WireError::PayloadTooLarge(MAX_FRAME_PAYLOAD + 1))
         );
 
-        // Frame::new rejects oversized payload
         let big = vec![0u8; MAX_FRAME_PAYLOAD as usize + 1];
         assert_eq!(
             Frame::new(MsgType::CopyChunk, 0, 0, 0, big),
@@ -1546,7 +1525,6 @@ mod tests {
 
     #[test]
     fn fuzz_malformed_payloads_never_panic() {
-        // Deterministic pseudo-random byte patterns across all decoders.
         let mut state: u64 = 0x1234_5678_9ABC_DEF0;
         let mut next_byte = || {
             state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
@@ -1576,7 +1554,6 @@ mod tests {
             let _ = ExecStdin::decode(&buf);
         }
 
-        // Oversized NetData rejected
         let oversized = NetData {
             conn_id: 1,
             credit_bytes: 0,
@@ -1587,28 +1564,24 @@ mod tests {
             Err(WireError::PayloadTooLarge(_))
         ));
 
-        // Trailing bytes rejected
         let mut ping_bytes = Ping { nonce: 1 }.encode();
         ping_bytes.push(0xAA);
         assert_eq!(Ping::decode(&ping_bytes), Err(WireError::TrailingBytes(1)));
 
-        // Invalid UTF-8 rejected
         let mut bad_utf8 = Vec::new();
         bad_utf8.extend_from_slice(&(ErrorCode::Internal as u32).to_le_bytes());
         bad_utf8.extend_from_slice(&2u32.to_le_bytes());
         bad_utf8.extend_from_slice(&[0xFF, 0xFE]);
         assert_eq!(ErrorPayload::decode(&bad_utf8), Err(WireError::InvalidUtf8));
 
-        // Huge length prefix rejected without OOM
         let mut huge_len = Vec::new();
-        huge_len.extend_from_slice(&0u64.to_le_bytes()); // timeout_ms
-        huge_len.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes()); // cwd len
+        huge_len.extend_from_slice(&0u64.to_le_bytes());
+        huge_len.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
         assert_eq!(ExecStart::decode(&huge_len), Err(WireError::UnexpectedEof));
     }
 
     #[test]
     fn exec_start_backward_compat_and_pty_validation() {
-        // Legacy 5-field payload (no tty/cols/rows suffix) decodes with defaults.
         let mut legacy = Vec::new();
         legacy.extend_from_slice(&1_000u64.to_le_bytes());
         write_string(&mut legacy, "/tmp").unwrap();
@@ -1631,15 +1604,12 @@ mod tests {
                 rows: 0,
             }
         );
-        // Re-encoding non-PTY default produces exact same legacy bytes.
         assert_eq!(decoded.encode().unwrap(), legacy);
 
-        // Truncated PTY suffix is rejected.
         let mut truncated = legacy.clone();
         truncated.extend_from_slice(&[1, 80, 0]);
         assert_eq!(ExecStart::decode(&truncated), Err(WireError::UnexpectedEof));
 
-        // Invalid tty discriminant is rejected.
         let mut bad_tty = legacy.clone();
         bad_tty.extend_from_slice(&[2, 80, 0, 24, 0]);
         assert_eq!(
@@ -1647,12 +1617,10 @@ mod tests {
             Err(WireError::InvalidEnumValue("ExecStart.tty", 2))
         );
 
-        // Trailing bytes after PTY suffix are rejected.
         let mut extra = legacy;
         extra.extend_from_slice(&[1, 80, 0, 24, 0, 0xFF]);
         assert_eq!(ExecStart::decode(&extra), Err(WireError::TrailingBytes(1)));
 
-        // ExecStdin validation: invalid eof flag & oversized payload.
         let mut bad_stdin = vec![0u8; 9];
         bad_stdin[8] = 7;
         assert_eq!(
@@ -1745,7 +1713,6 @@ mod tests {
             assert_eq!(decoded, expected);
         }
 
-        // Fuzz-like robustness: 500 arbitrary corrupted buffers never panic.
         for _ in 0..500 {
             let len = usize::try_from(next_u64() % 96).unwrap_or(0);
             let buf: Vec<u8> = (0..len)

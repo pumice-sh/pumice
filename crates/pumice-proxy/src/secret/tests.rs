@@ -1,5 +1,3 @@
-//! Unit tests for secret vault redaction, injection, scope enforcement, and response scrubbing.
-
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use bytes::Bytes;
@@ -68,7 +66,6 @@ fn secret_value_debug_is_redacted_and_guest_env_never_contains_real_secret() {
 fn injects_bearer_and_basic_auth_on_allowed_host_only() {
     let (vault, openai_ph, github_ph) = sample_vault(PlaceholderMismatchAction::RejectRequest);
 
-    // Authorized Bearer header on api.openai.com
     let mut headers = HeaderMap::new();
     headers.insert(
         AUTHORIZATION,
@@ -86,7 +83,6 @@ fn injects_bearer_and_basic_auth_on_allowed_host_only() {
         "Bearer sk-live-super-secret-openai-987654321"
     );
 
-    // Authorized Basic auth (Git HTTPS) on github.com
     let mut git_headers = HeaderMap::new();
     let basic_payload = BASE64_STD.encode(format!("x-access-token:{github_ph}"));
     git_headers.insert(
@@ -114,7 +110,6 @@ fn injects_bearer_and_basic_auth_on_allowed_host_only() {
 fn blocks_cross_host_exfiltration_in_header_basic_query_and_body() {
     let (vault, openai_ph, _) = sample_vault(PlaceholderMismatchAction::RejectRequest);
 
-    // Attempt 1: send OPENAI_API_KEY placeholder to github.com in header
     let mut headers = HeaderMap::new();
     headers.insert(
         AUTHORIZATION,
@@ -126,13 +121,11 @@ fn blocks_cross_host_exfiltration_in_header_basic_query_and_body() {
         .inject_request("github.com", &mut headers, &mut uri, &mut body)
         .expect_err("cross-host header exfil must be rejected");
     assert!(matches!(err, SecretInjectionError::HostMismatch { .. }));
-    // Original header was not mutated.
     assert_eq!(
         headers.get(AUTHORIZATION).expect("header"),
         &format!("Bearer {openai_ph}")
     );
 
-    // Attempt 2: hide OPENAI_API_KEY placeholder in Basic auth sent to evil.com
     let mut basic_headers = HeaderMap::new();
     let b64 = BASE64_STD.encode(format!("user:{openai_ph}"));
     basic_headers.insert(
@@ -144,7 +137,6 @@ fn blocks_cross_host_exfiltration_in_header_basic_query_and_body() {
         .expect_err("cross-host Basic auth exfil must be rejected");
     assert!(matches!(err, SecretInjectionError::HostMismatch { .. }));
 
-    // Attempt 3: hide placeholder in request body to evil.com
     let mut empty_headers = HeaderMap::new();
     let mut exfil_body = Bytes::from(format!(r#"{{"leak":"{openai_ph}"}}"#));
     let err = vault
@@ -152,7 +144,6 @@ fn blocks_cross_host_exfiltration_in_header_basic_query_and_body() {
         .expect_err("cross-host body exfil must be rejected");
     assert!(matches!(err, SecretInjectionError::HostMismatch { .. }));
 
-    // Attempt 4: send OPENAI_API_KEY placeholder in body to api.openai.com (headers_only!)
     let mut body_on_openai = Bytes::from(format!(r#"{{"key":"{openai_ph}"}}"#));
     let err = vault
         .inject_request(
@@ -297,7 +288,6 @@ fn prop_scrub_response_zero_leakage_across_overlapping_and_encoded_secrets() {
 
         for idx in 0..num_secrets {
             let name = format!("SEC_{case_idx}_{idx}");
-            // Mix distinct and prefix-overlapping secrets (`base` vs `base + suffix`).
             let val = if idx == 1 && (next_u64() & 1) == 0 {
                 format!("{base}_ext_{}", next_u64() % 1000)
             } else if idx == 0 {
@@ -460,7 +450,6 @@ fn scoped_secret_enforces_allowed_methods_and_path_prefixes_even_under_leave_opa
     assert_eq!(scoped_binding.allowed_methods(), &["GET", "HEAD"]);
     assert_eq!(scoped_binding.allowed_path_prefixes(), &["/repos/myorg"]);
 
-    // Invalid scope is rejected.
     assert!(matches!(
         SecretBinding::try_new_scoped(
             "BAD",
@@ -484,7 +473,6 @@ fn scoped_secret_enforces_allowed_methods_and_path_prefixes_even_under_leave_opa
             .mismatch_action(action);
         let vault = builder.build().expect("vault");
 
-        // Matching GET /repos/myorg/pulls?state=open -> injects real secret.
         let mut headers = HeaderMap::new();
         headers.insert(
             AUTHORIZATION,
@@ -501,7 +489,6 @@ fn scoped_secret_enforces_allowed_methods_and_path_prefixes_even_under_leave_opa
             &format!("Bearer {real_gh}")
         );
 
-        // Disallowed method POST /repos/myorg/issues -> ScopeDenied (never leaks or passes through!).
         let mut post_headers = HeaderMap::new();
         post_headers.insert(
             AUTHORIZATION,
@@ -524,7 +511,6 @@ fn scoped_secret_enforces_allowed_methods_and_path_prefixes_even_under_leave_opa
             &format!("Bearer {gh_ph}")
         );
 
-        // Disallowed path GET /repos/myorg-evil or traversal /repos/myorg/../other -> ScopeDenied.
         for bad_path in ["/repos/myorg-evil", "/repos/myorg/../other", "/user"] {
             let mut bad_headers = HeaderMap::new();
             bad_headers.insert(

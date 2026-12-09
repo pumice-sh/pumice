@@ -81,7 +81,6 @@ impl fmt::Debug for RemoteHttpClient {
     }
 }
 
-/// Validated URL components extracted from a remote gateway base URL.
 struct ParsedRemoteUrl {
     scheme: String,
     host: String,
@@ -112,7 +111,6 @@ pub fn normalize_bearer_token(token: Option<String>) -> Result<Option<String>> {
             if trimmed.is_empty() {
                 bail!("bearer token must not be empty");
             }
-            // Validate header value upfront without ever echoing the token in error messages.
             let auth_str = format!("Bearer {trimmed}");
             if HeaderValue::from_str(&auth_str).is_err() {
                 bail!("bearer token contains invalid HTTP header characters");

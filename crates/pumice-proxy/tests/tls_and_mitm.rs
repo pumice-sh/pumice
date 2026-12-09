@@ -1,11 +1,3 @@
-//! End-to-end integration and adversarial security regression tests for:
-//! - Mode 1: Plain HTTP -> HTTPS Upstream TLS Upgrade (custom test CA, SNI, SSRF pinning, secret
-//!   injection & response scrubbing, untrusted CA fail-closed before secret materialization).
-//! - Mode 2: Opt-In Local Ephemeral Root CA `CONNECT` MITM (allowlisted MITM hosts vs opaque
-//!   `CONNECT` passthrough for non-MITM hosts, SNI enforcement, inner Host smuggling defense,
-//!   cross-host secret leak blocking, missing-CA fail-closed, SSRF, concurrency limits, idle &
-//!   Slowloris timeouts, body caps, and dynamic `SandboxRegistry` revocation).
-
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -377,7 +369,6 @@ mod tests {
         assert_eq!(handle.tls_inspector().upstream_custom_root_count(), 1);
         assert!(!handle.tls_inspector().is_mitm_enabled());
 
-        // Guest sends plain HTTP (implicit port 80) over zero-root proxy tunnel.
         let req = format!(
             "POST http://api.openai.com/v1/chat/completions HTTP/1.1\r\nHost: \
              api.openai.com\r\nAuthorization: Bearer {placeholder}\r\nContent-Length: \
@@ -491,7 +482,6 @@ mod tests {
             .await
             .expect("spawn proxy");
 
-        // 1. Untrusted CA -> 502, zero upstream HTTP hits, zero secrets injected.
         let req1 = format!(
             "GET http://api.openai.com:{}/v1 HTTP/1.1\r\nHost: \
              api.openai.com:{}\r\nAuthorization: Bearer {placeholder}\r\nConnection: close\r\n\r\n",
@@ -502,7 +492,6 @@ mod tests {
         assert!(resp1.starts_with("HTTP/1.1 502 Bad Gateway"), "{resp1}");
         assert_eq!(untrusted_upstream.hit_count(), 0);
 
-        // 2. Trusted CA but wrong SAN -> 502, zero upstream HTTP hits, zero secrets injected.
         let req2 = format!(
             "GET http://api.openai.com:{}/v1 HTTP/1.1\r\nHost: \
              api.openai.com:{}\r\nAuthorization: Bearer {placeholder}\r\nConnection: close\r\n\r\n",
@@ -670,7 +659,6 @@ mod tests {
             )
             .mismatch_action(PlaceholderMismatchAction::RejectRequest);
 
-        // Opt-in MITM ONLY for api.openai.com; passthrough.example stays opaque CONNECT!
         let tls_policy = SandboxTlsPolicy::new(
             UpstreamTlsPolicy::Disabled,
             MitmPolicy::AllowlistedHosts {
@@ -711,7 +699,6 @@ mod tests {
         assert!(!exported_pem.contains("PRIVATE KEY"));
         let mitm_der = inspector.mitm_root_cert_der().expect("exported CA DER");
 
-        // A. MITM-enabled host: guest trusts ONLY ephemeral MITM CA, sends 2 keep-alive requests.
         let mitm_target = format!("api.openai.com:{}", mitm_upstream.port());
         let (connect_hdr, tcp) = open_connect_tunnel(handle.local_addr(), &mitm_target).await;
         assert!(
@@ -732,7 +719,6 @@ mod tests {
         );
         tls.write_all(req_1.as_bytes()).await.expect("write req1");
 
-        // Second keep-alive request over the same MITM tunnel (tests fresh upstream re-dial!).
         let req_2 = format!(
             "POST /v1/chat HTTP/1.1\r\nHost: api.openai.com:{}\r\nAuthorization: Bearer \
              {placeholder}\r\nContent-Length: 7\r\nConnection: close\r\n\r\nhello=1",
@@ -776,7 +762,6 @@ mod tests {
         assert_eq!(ca_info.cached_leaf_count, 1);
         assert_eq!(ca_info.leaf_minted_total, 1);
 
-        // B. Non-MITM allowlisted host: opaque TCP passthrough trusting UPSTREAM CA directly!
         let pass_target = format!("passthrough.example:{}", passthrough_upstream.port());
         let (pass_hdr, pass_tcp) = open_connect_tunnel(handle.local_addr(), &pass_target).await;
         assert!(pass_hdr.starts_with("HTTP/1.1 200 OK"), "{pass_hdr}");
@@ -885,7 +870,6 @@ mod tests {
         let mut resolver = StaticResolver::new();
         resolver.insert("api.openai.com", [IpAddr::V4(Ipv4Addr::LOCALHOST)]);
 
-        // 1. MitmPolicy opted-in without CA on proxy instance -> fails closed with 403 before dial.
         let mut no_ca_builder = ProxyServer::builder(
             SandboxId::try_new("sb-no-ca").expect("id"),
             SandboxProfile::with_tls(policy.clone(), vault.clone(), tls_policy.clone()),
@@ -908,7 +892,6 @@ mod tests {
         assert_eq!(upstream.hit_count(), 0);
         no_ca_handle.shutdown().await;
 
-        // 2. With CA active: SNI mismatch, Host smuggling, and cross-host exfil inside tunnel.
         let mitm_ca = EphemeralMitmCa::generate_default().expect("ca");
         let mut builder = ProxyServer::builder(
             SandboxId::try_new("sb-mitm-sec").expect("id"),
@@ -930,8 +913,6 @@ mod tests {
             .to_vec();
         let connector = client_tls_connector_for_der(&mitm_der);
 
-        // 2a. SNI mismatch during ClientHello inside CONNECT api.openai.com -> TLS handshake
-        // aborts!
         let (hdr_sni, tcp_sni) =
             open_connect_tunnel(handle.local_addr(), &format!("api.openai.com:{port}")).await;
         assert!(hdr_sni.starts_with("HTTP/1.1 200 OK"));
@@ -940,7 +921,6 @@ mod tests {
             .await
             .expect_err("mismatched SNI must abort MITM handshake");
 
-        // 2b. Host-header smuggling inside MITM tunnel -> 400 Bad Request, upstream untouched.
         let (hdr_smug, tcp_smug) =
             open_connect_tunnel(handle.local_addr(), &format!("api.openai.com:{port}")).await;
         assert!(hdr_smug.starts_with("HTTP/1.1 200 OK"));
@@ -964,8 +944,6 @@ mod tests {
             String::from_utf8_lossy(&resp_smug)
         );
 
-        // 2c. Cross-host secret placeholder inside MITM tunnel -> 403 Forbidden, upstream
-        // untouched.
         let (hdr_exfil, tcp_exfil) =
             open_connect_tunnel(handle.local_addr(), &format!("api.openai.com:{port}")).await;
         assert!(hdr_exfil.starts_with("HTTP/1.1 200 OK"));
@@ -1063,8 +1041,6 @@ mod tests {
             .to_vec();
         let connector = client_tls_connector_for_der(&mitm_der);
 
-        // 1. Open MITM tunnel holding the sole concurrency permit, confirm 2nd connection drops,
-        //    and confirm idle timeout tears it down and frees the permit.
         let (hdr, tcp_idle) =
             open_connect_tunnel(handle.local_addr(), &format!("api.openai.com:{port}")).await;
         assert!(hdr.starts_with("HTTP/1.1 200 OK"));
@@ -1090,7 +1066,6 @@ mod tests {
             "2nd connection must be dropped while limit=1 held, got {r2_res:?}"
         );
 
-        // Wait past tunnel_idle_timeout -> tls_idle must close cleanly.
         let mut idle_buf = [0u8; 32];
         let idle_res = tokio::time::timeout(Duration::from_secs(1), tls_idle.read(&mut idle_buf))
             .await
@@ -1098,7 +1073,6 @@ mod tests {
         assert!(matches!(idle_res, Ok(0) | Err(_)));
         drop(tls_idle);
 
-        // 2. Slowloris incomplete request body inside MITM tunnel -> 408 Request Timeout.
         let (hdr_slow, tcp_slow) =
             open_connect_tunnel(handle.local_addr(), &format!("api.openai.com:{port}")).await;
         assert!(hdr_slow.starts_with("HTTP/1.1 200 OK"));
@@ -1129,8 +1103,6 @@ mod tests {
         );
         drop(tls_slow);
 
-        // 3. Oversized request body inside MITM tunnel -> 413 Payload Too Large, followed by
-        //    dynamic SandboxRegistry revocation on same keep-alive MITM connection -> 403!
         let (hdr_rev, tcp_rev) =
             open_connect_tunnel(handle.local_addr(), &format!("api.openai.com:{port}")).await;
         assert!(hdr_rev.starts_with("HTTP/1.1 200 OK"));
@@ -1168,7 +1140,6 @@ mod tests {
             hdr_str.starts_with("HTTP/1.1 413 Payload Too Large"),
             "{hdr_str}"
         );
-        // Drain 413 body bytes before reusing connection.
         let cl_len: usize = hdr_str
             .lines()
             .find_map(|l| {
@@ -1185,7 +1156,6 @@ mod tests {
                 .expect("drain 413 body");
         }
 
-        // Revoke sandbox from registry mid-tunnel!
         registry.remove(&sandbox_id);
 
         let post_revoke = format!(
@@ -1277,7 +1247,6 @@ mod tests {
         assert_eq!(upstream.hit_count(), 1);
         handle.shutdown().await;
 
-        // Verify standalone binary `--export-mitm-ca` writes public CA PEM without private key.
         let tmp = tempfile::TempDir::new().expect("tempdir");
         let sock_path = tmp.path().join("mitm.sock");
         let exported_ca_path = tmp.path().join("mitm-ca.pem");
@@ -1350,7 +1319,6 @@ mod tests {
         let https_upstream =
             MockHttpsUpstream::spawn(pki.server_config_for_hosts(&["tls.example"])).await;
 
-        // Plain HTTP upstream for non-upgraded allowlisted host.
         let plain_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind plain");
         let plain_port = plain_listener.local_addr().expect("addr").port();
         let plain_hits = Arc::new(AtomicUsize::new(0));
@@ -1422,14 +1390,12 @@ mod tests {
             .await
             .expect("spawn");
 
-        // Matched host upgrades to TLS.
         let tls_req = "GET http://tls.example/hello HTTP/1.1\r\nHost: tls.example\r\nConnection: \
                        close\r\n\r\n";
         let tls_resp = send_raw_http_tcp(handle.local_addr(), tls_req).await;
         assert!(tls_resp.starts_with("HTTP/1.1 200 OK"), "{tls_resp}");
         assert_eq!(https_upstream.hit_count(), 1);
 
-        // Non-matched allowlisted host stays plain HTTP.
         let plain_req = format!(
             "GET http://plain.example:{plain_port}/plain HTTP/1.1\r\nHost: \
              plain.example:{plain_port}\r\nConnection: close\r\n\r\n"
@@ -1442,7 +1408,6 @@ mod tests {
         handle.shutdown().await;
         plain_task.abort();
 
-        // Also verify AllAllowlisted over a Unix domain socket (zero-root proxy tunnel).
         let tmp = tempfile::TempDir::new().expect("tempdir");
         let uds_path = tmp.path().join("mode1.sock");
         let all_policy = SandboxTlsPolicy::new(
@@ -1514,8 +1479,6 @@ mod tests {
             ))
             .private_ip_policy(PrivateIpPolicy::BlockAll);
 
-        // Deliberately include BOTH an allowlisted-SSRF host AND a non-allowlisted host in
-        // MitmPolicy to confirm EgressPolicy default-deny and SSRF always win before MITM!
         let tls_policy = SandboxTlsPolicy::new(
             UpstreamTlsPolicy::Disabled,
             MitmPolicy::AllowlistedHosts {
@@ -1593,8 +1556,6 @@ mod tests {
         let server_cfg = upstream_pki.server_config_for_hosts(&["api.openai.com"]);
         let acceptor = TlsAcceptor::from(server_cfg);
 
-        // Custom upstream server that closes connection #1 right after TLS handshake (simulating
-        // an upstream idle drop between CONNECT and Request 1), then serves connection #2 normally.
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let port = listener.local_addr().expect("addr").port();
         let conn_seq = Arc::new(AtomicUsize::new(0));
@@ -1611,7 +1572,6 @@ mod tests {
                         return;
                     };
                     if seq == 0 {
-                        // Drop immediately after TLS handshake on first connection -> TCP FIN!
                         drop(tls);
                         return;
                     }
@@ -1680,8 +1640,6 @@ mod tests {
             .to_vec();
         let connector = client_tls_connector_for_der(&mitm_der);
 
-        // 1. Upstream drops preconnected socket #0 after CONNECT -> proxy detects closed TCP FIN
-        //    and transparently re-dials connection #1 so Request 1 succeeds!
         let (hdr1, tcp1) =
             open_connect_tunnel(handle.local_addr(), &format!("api.openai.com:{port}")).await;
         assert!(hdr1.starts_with("HTTP/1.1 200 OK"));
@@ -1701,8 +1659,6 @@ mod tests {
         assert!(resp1_str.starts_with("HTTP/1.1 200 OK"), "{resp1_str}");
         assert!(resp1_str.ends_with("ok:/recovered"), "{resp1_str}");
 
-        // 2. Request 1 fails early (400 Host smuggling) -> preconnected socket MUST be dropped;
-        //    after registry policy revocation, Request 2 on same tunnel MUST fail with 403!
         let (hdr2, tcp2) =
             open_connect_tunnel(handle.local_addr(), &format!("api.openai.com:{port}")).await;
         assert!(hdr2.starts_with("HTTP/1.1 200 OK"));
@@ -1752,7 +1708,6 @@ mod tests {
             String::from_utf8_lossy(&resp2)
         );
 
-        // 3. Slowloris partial HTTP header inside MITM tunnel -> closed by header_read_timeout.
         registry.upsert(
             sandbox_id,
             SandboxProfile::with_tls(
@@ -1866,8 +1821,6 @@ mod tests {
             .await
             .expect("spawn proxy");
 
-        // (a) Secret-injected request with multiple Accept-Encoding headers -> collapsed/forced to
-        // identity, and echoed secret is scrubbed.
         let secret_req = format!(
             "POST http://api.openai.com/v1/chat/completions HTTP/1.1\r\nHost: \
              api.openai.com\r\nAuthorization: Bearer {placeholder}\r\nAccept-Encoding: \
@@ -1879,8 +1832,6 @@ mod tests {
         assert!(!secret_resp.contains(real_secret), "{secret_resp}");
         assert!(secret_resp.contains(placeholder.as_str()), "{secret_resp}");
 
-        // (b1) Request to secret-bound host WITHOUT placeholder or Accept-Encoding still forces
-        // identity so upstream cannot default to compressed encoding.
         let host_only_req = "GET http://api.openai.com/v1/models HTTP/1.1\r\nHost: \
                              api.openai.com\r\nConnection: close\r\n\r\n";
         let host_only_resp = send_raw_http_tcp(handle.local_addr(), host_only_req).await;
@@ -1889,7 +1840,6 @@ mod tests {
             "{host_only_resp}"
         );
 
-        // (b2) Allowlisted host with NO secret binding preserves Accept-Encoding: gzip cleanly.
         let passthrough_req = "GET http://cdn.example.com/archive.tar.gz HTTP/1.1\r\nHost: \
                                cdn.example.com\r\nAccept-Encoding: gzip\r\nConnection: \
                                close\r\n\r\n";
@@ -1932,7 +1882,6 @@ mod tests {
 
         handle.shutdown().await;
 
-        // Also verify empty SecretVault preserves Accept-Encoding: gzip on Mode 1.
         let mut empty_policy = EgressPolicy::builder();
         empty_policy
             .allow_rule(AllowRule::with_ports(
@@ -2059,8 +2008,6 @@ mod tests {
             .to_vec();
         let connector = client_tls_connector_for_der(&mitm_der);
 
-        // (a) Secret-injected MITM request with Accept-Encoding: gzip, br -> forced to identity,
-        // and echoed secret is scrubbed.
         let (hdr1, tcp1) =
             open_connect_tunnel(handle.local_addr(), &format!("api.openai.com:{port}")).await;
         assert!(hdr1.starts_with("HTTP/1.1 200 OK"), "{hdr1}");
@@ -2084,7 +2031,6 @@ mod tests {
         assert!(!resp1_str.contains(real_secret), "{resp1_str}");
         assert!(resp1_str.contains(placeholder.as_str()), "{resp1_str}");
 
-        // (b1) Non-injected MITM request to secret-bound host still forces identity.
         let (hdr2, tcp2) =
             open_connect_tunnel(handle.local_addr(), &format!("api.openai.com:{port}")).await;
         assert!(hdr2.starts_with("HTTP/1.1 200 OK"), "{hdr2}");
@@ -2108,7 +2054,6 @@ mod tests {
             String::from_utf8_lossy(&resp2)
         );
 
-        // (b2) Allowlisted MITM host with NO secret binding preserves Accept-Encoding: gzip.
         let (hdr3, tcp3) =
             open_connect_tunnel(handle.local_addr(), &format!("cdn.example.com:{port}")).await;
         assert!(hdr3.starts_with("HTTP/1.1 200 OK"), "{hdr3}");
@@ -2164,7 +2109,6 @@ mod tests {
 
         handle.shutdown().await;
 
-        // Also verify empty SecretVault preserves Accept-Encoding: gzip on Mode 2 MITM.
         let mut empty_policy = EgressPolicy::builder();
         empty_policy
             .allow_rule(AllowRule::with_ports(
@@ -2345,8 +2289,6 @@ mod tests {
             .await
             .expect("spawn plain proxy");
 
-        // Plain HTTP secret-injected request with Accept-Encoding: gzip, br -> forced to identity,
-        // and echoed secret scrubbed back to placeholder.
         let secret_req = format!(
             "POST http://api.openai.com:{port}/v1/chat HTTP/1.1\r\nHost: \
              api.openai.com:{port}\r\nAuthorization: Bearer {placeholder}\r\nAccept-Encoding: \
@@ -2357,7 +2299,6 @@ mod tests {
         assert!(!secret_resp.contains(real_secret), "{secret_resp}");
         assert!(secret_resp.contains(placeholder.as_str()), "{secret_resp}");
 
-        // Plain HTTP non-secret allowlisted host preserves Accept-Encoding: gzip.
         let passthrough_req = format!(
             "GET http://cdn.example.com:{port}/bundle.tgz HTTP/1.1\r\nHost: \
              cdn.example.com:{port}\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n"
@@ -2619,7 +2560,6 @@ mod tests {
             .await
             .expect("spawn proxy");
 
-        // All compressed Content-Encodings on injected secret requests must fail closed with 502.
         for path in [
             "/gzip",
             "/deflate",
@@ -2644,7 +2584,6 @@ mod tests {
             );
         }
 
-        // Request to secret-bound host WITHOUT placeholder must still fail closed with 502.
         let host_only_req = format!(
             "GET http://api.openai.com:{port}/gzip HTTP/1.1\r\nHost: \
              api.openai.com:{port}\r\nConnection: close\r\n\r\n"
@@ -2656,7 +2595,6 @@ mod tests {
         );
         assert!(!host_only_resp.contains(&real_secret));
 
-        // Explicit Content-Encoding: identity on secret-bound request succeeds and scrubs.
         let id_req = format!(
             "GET http://api.openai.com:{port}/identity HTTP/1.1\r\nHost: \
              api.openai.com:{port}\r\nAuthorization: Bearer {placeholder}\r\nConnection: \
@@ -2667,7 +2605,6 @@ mod tests {
         assert!(!id_resp.contains(&real_secret), "{id_resp}");
         assert!(id_resp.contains(placeholder.as_str()), "{id_resp}");
 
-        // Non-secret allowlisted host returning Content-Encoding: gzip passes through cleanly.
         let cdn_req = format!(
             "GET http://cdn.example.com:{port}/archive.tgz HTTP/1.1\r\nHost: \
              cdn.example.com:{port}\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n"
@@ -2791,7 +2728,6 @@ mod tests {
             assert!(!resp.contains(&real_secret), "{path}: {resp}");
         }
 
-        // Secret-bound host without placeholder still fails closed on gzip.
         let host_only = "GET http://api.openai.com/gzip HTTP/1.1\r\nHost: \
                          api.openai.com\r\nConnection: close\r\n\r\n";
         let host_only_resp = send_raw_http_tcp(handle.local_addr(), host_only).await;
@@ -2800,7 +2736,6 @@ mod tests {
             "{host_only_resp}"
         );
 
-        // Content-Encoding: identity succeeds and scrubs.
         let id_req = format!(
             "GET http://api.openai.com/identity HTTP/1.1\r\nHost: \
              api.openai.com\r\nAuthorization: Bearer {placeholder}\r\nConnection: close\r\n\r\n"
@@ -2810,7 +2745,6 @@ mod tests {
         assert!(!id_resp.contains(&real_secret), "{id_resp}");
         assert!(id_resp.contains(placeholder.as_str()), "{id_resp}");
 
-        // Non-secret allowlisted host returning gzip passes through cleanly.
         let cdn_req = "GET http://cdn.example.com/gzip HTTP/1.1\r\nHost: \
                        cdn.example.com\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n";
         let cdn_resp = send_raw_http_tcp(handle.local_addr(), cdn_req).await;
@@ -2920,8 +2854,6 @@ mod tests {
             .to_vec();
         let connector = client_tls_connector_for_der(&mitm_der);
 
-        // Keep-alive MITM tunnel: Request 1 gets compressed gzip (502), Request 2 gets zstd (502),
-        // Request 3 gets identity (200 scrubbed).
         let (hdr1, tcp1) =
             open_connect_tunnel(handle.local_addr(), &format!("api.openai.com:{port}")).await;
         assert!(hdr1.starts_with("HTTP/1.1 200 OK"), "{hdr1}");
@@ -2950,7 +2882,6 @@ mod tests {
         assert!(!resp_str.contains(&real_secret), "{resp_str}");
         assert!(resp_str.contains(placeholder.as_str()), "{resp_str}");
 
-        // Non-secret MITM host with Content-Encoding: br passes through with 200 OK.
         let (hdr2, tcp2) =
             open_connect_tunnel(handle.local_addr(), &format!("cdn.example.com:{port}")).await;
         assert!(hdr2.starts_with("HTTP/1.1 200 OK"), "{hdr2}");
@@ -3068,12 +2999,6 @@ mod tests {
             .to_vec();
         let connector = client_tls_connector_for_der(&mitm_der);
 
-        // Inside a keep-alive MITM HTTPS tunnel:
-        // 1) POST /repos/org/pulls -> 403 (read_only_hosts + capability_denied)
-        // 2) OPTIONS * -> 403 (read_only_hosts + capability_denied)
-        // 3) GET /repos/other -> 403 (capability_denied)
-        // 4) GET /repos/org/issues with GITHUB_TOKEN -> 403 (secret_scope_denied)
-        // 5) GET /repos/org/pulls?page=1 with GITHUB_TOKEN -> 200 OK (injected + scrubbed)
         let (hdr, tcp) =
             open_connect_tunnel(handle.local_addr(), &format!("api.github.com:{port}")).await;
         assert!(hdr.starts_with("HTTP/1.1 200 OK"), "{hdr}");
@@ -3108,7 +3033,6 @@ mod tests {
         assert!(!resp_str.contains(real_gh), "real secret must be scrubbed");
         assert!(resp_str.contains(gh_placeholder.as_str()));
 
-        // Only the 1 allowed request reached the HTTPS upstream!
         assert_eq!(upstream.hit_count(), 1);
         let recorded = upstream.requests.lock().await.clone();
         assert_eq!(recorded.len(), 1);

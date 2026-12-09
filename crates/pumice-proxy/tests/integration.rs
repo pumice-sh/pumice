@@ -1,5 +1,3 @@
-//! End-to-end loopback TCP and Unix domain socket integration tests for `pumice-proxy`.
-
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -91,8 +89,6 @@ impl MockUpstream {
                                 body: body_str.clone(),
                             });
 
-                            // Deliberately echo Authorization in BOTH header and body to test
-                            // response scrubbing!
                             let payload = serde_json::json!({
                                 "method": method,
                                 "uri": uri,
@@ -310,7 +306,6 @@ mod tests {
             .await
             .expect("spawn proxy");
 
-        // 1. Authorized OpenAI Bearer request: upstream sees real secret, guest sees ONLY scrubbed placeholder.
         let openai_body = r#"{"prompt":1}"#;
         let openai_req = format!(
             "POST http://api.openai.com:{port}/v1/chat/completions HTTP/1.1\r\n\
@@ -328,7 +323,6 @@ mod tests {
             openai_resp.starts_with("HTTP/1.1 200 OK"),
             "expected 200 OK, got: {openai_resp}"
         );
-        // Guest MUST NEVER receive the real secret even though mock upstream echoed it!
         assert!(
             !openai_resp.contains(real_openai),
             "real secret leaked into response: {openai_resp}"
@@ -359,7 +353,6 @@ mod tests {
             recorded.headers
         );
 
-        // 2. Authorized GitHub Basic Auth request: upstream receives real base64 token, response scrubbed.
         let guest_basic = BASE64_STD.encode(format!("x-access-token:{github_placeholder}"));
         let expected_upstream_basic = BASE64_STD.encode(format!("x-access-token:{real_github}"));
         let git_req = format!(
@@ -387,8 +380,6 @@ mod tests {
             git_recorded.headers
         );
 
-        // 3. Cross-host exfiltration: send OPENAI_API_KEY placeholder to allowlisted `allowed-other.example`
-        // in header AND in body -> both MUST be blocked with 403 and NEVER reach upstream.
         let hits_before_exfil = upstream.hit_count();
         let exfil_header_req = format!(
             "GET http://allowed-other.example:{port}/steal HTTP/1.1\r\n\
@@ -422,7 +413,6 @@ mod tests {
             "exfiltration attempts must be blocked before contacting upstream"
         );
 
-        // Verify metrics & audit contain ZERO real secrets.
         let metrics = handle.metrics();
         assert_eq!(metrics.http_allowed, 2);
         assert_eq!(metrics.secrets_injected, 2);
@@ -444,8 +434,6 @@ mod tests {
         let port = upstream.port();
         let audit = Arc::new(MemoryAuditSink::with_capacity(16));
 
-        // Even though these hosts are explicitly allowlisted, default PrivateIpPolicy::BlockAll MUST
-        // block loopback, cloud metadata, RFC1918, and IPv4-mapped IPv6!
         let mut policy_builder = EgressPolicy::builder();
         policy_builder
             .allow_rule(AllowRule::with_ports(
@@ -525,7 +513,6 @@ mod tests {
 
     #[tokio::test]
     async fn https_connect_tunnel_relays_bidirectional_bytes_and_enforces_connect_mode() {
-        // Spawn a raw TCP echo server as the tunnel destination.
         let echo_listener = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind echo server");
@@ -595,7 +582,6 @@ mod tests {
         handle.shutdown().await;
         let _ = echo_task.await;
 
-        // Verify ConnectMode::Denied rejects CONNECT even for an allowlisted host.
         let mut deny_connect_policy = EgressPolicy::builder();
         deny_connect_policy
             .allow_rule(AllowRule::with_ports(
@@ -654,7 +640,6 @@ mod tests {
             .await
             .expect("spawn proxy");
 
-        // Host header smuggling: URI host != Host header
         let mismatch_req = format!(
             "GET http://api.example.com:{port}/test HTTP/1.1\r\nHost: evil.example.com:{port}\r\nConnection: close\r\n\r\n"
         );
@@ -664,7 +649,6 @@ mod tests {
             "Host mismatch must return 400: {resp1}"
         );
 
-        // Userinfo smuggling in URI
         let userinfo_req = format!(
             "GET http://user:pass@api.example.com:{port}/test HTTP/1.1\r\nHost: api.example.com:{port}\r\nConnection: close\r\n\r\n"
         );
@@ -674,7 +658,6 @@ mod tests {
             "Userinfo URI must return 400: {resp2}"
         );
 
-        // Non-http scheme
         let ftp_req = format!(
             "GET ftp://api.example.com:{port}/file HTTP/1.1\r\nHost: api.example.com:{port}\r\nConnection: close\r\n\r\n"
         );
@@ -684,7 +667,6 @@ mod tests {
             "FTP scheme must return 400: {resp3}"
         );
 
-        // Oversized body (> 32 bytes)
         let big_body = "A".repeat(64);
         let big_req = format!(
             "POST http://api.example.com:{port}/upload HTTP/1.1\r\nHost: api.example.com:{port}\r\nContent-Length: 64\r\nConnection: close\r\n\r\n{big_body}"
@@ -725,14 +707,12 @@ mod tests {
             "GET http://api.dynamic.test:{port}/ping HTTP/1.1\r\nHost: api.dynamic.test:{port}\r\nConnection: close\r\n\r\n"
         );
 
-        // Initially denied by default-deny profile.
         let resp1 = send_raw_http_unix(&sock_path, &req).await;
         assert!(
             resp1.starts_with("HTTP/1.1 403 Forbidden"),
             "resp1: {resp1}"
         );
 
-        // Hot-reload policy to allow `api.dynamic.test` without restarting the proxy.
         let mut updated_policy = EgressPolicy::builder();
         updated_policy
             .allow_rule(AllowRule::with_ports(
@@ -749,7 +729,6 @@ mod tests {
         assert!(resp2.starts_with("HTTP/1.1 200 OK"), "resp2: {resp2}");
         assert_eq!(upstream.hit_count(), 1);
 
-        // Revoke sandbox profile -> fails closed immediately.
         assert!(registry.remove(&sandbox_id));
         let resp3 = send_raw_http_unix(&sock_path, &req).await;
         assert!(
@@ -771,7 +750,7 @@ mod tests {
         let port = upstream.port();
 
         let ph = PlaceholderToken::generate();
-        let real_secret = "sk-short"; // Deliberately much shorter than placeholder to test Content-Length adjustment!
+        let real_secret = "sk-short";
 
         let mut policy_builder = EgressPolicy::builder();
         policy_builder
@@ -817,9 +796,6 @@ mod tests {
             .await
             .expect("spawn proxy");
 
-        // Send TWO pipelined/sequential requests over a single keep-alive TCP connection:
-        // Req 1: authorized host with placeholder in query AND body (replaces + adjusts Content-Length)
-        // Req 2: other allowlisted host under LeaveOpaque (never substitutes real secret)
         let body1 = format!(r#"{{"token":"{ph}"}}"#);
         let body2 = format!(r#"{{"token":"{ph}"}}"#);
         let combined = format!(
@@ -850,10 +826,8 @@ mod tests {
 
         let recorded = upstream.requests.lock().await.clone();
         assert_eq!(recorded.len(), 2);
-        // Request 1 to api.target.test received substituted real secret in query and body.
         assert_eq!(recorded[0].uri, format!("/v1/run?k={real_secret}"));
         assert_eq!(recorded[0].body, format!(r#"{{"token":"{real_secret}"}}"#));
-        // Request 2 to other.target.test under LeaveOpaque received ONLY opaque placeholder.
         assert_eq!(recorded[1].uri, format!("/v1/run?k={ph}"));
         assert_eq!(recorded[1].body, body2);
 
@@ -977,7 +951,6 @@ mod tests {
             .await
             .expect("spawn proxy");
 
-        // 1. read_only_hosts allows GET and HEAD, blocks POST and DELETE.
         let docs_get = format!(
             "GET http://docs.example.test:{port}/guide HTTP/1.1\r\nHost: docs.example.test:{port}\r\nConnection: close\r\n\r\n"
         );
@@ -1001,7 +974,6 @@ mod tests {
             );
         }
 
-        // 2. capabilities allows GET /repos/org/pulls?state=open and injects scoped GITHUB_TOKEN.
         let allowed_secret_req = format!(
             "GET http://api.github.test:{port}/repos/org/pulls?state=open HTTP/1.1\r\n\
              Host: api.github.test:{port}\r\n\
@@ -1022,7 +994,6 @@ mod tests {
                 .any(|(k, v)| k == "authorization" && v == &format!("Bearer {real_gh_secret}"))
         );
 
-        // 3. capabilities blocks DELETE /repos/org/pulls and GET /repos/other and traversal.
         for bad_req in [
             format!(
                 "DELETE http://api.github.test:{port}/repos/org/pulls HTTP/1.1\r\nHost: api.github.test:{port}\r\nConnection: close\r\n\r\n"
@@ -1041,8 +1012,6 @@ mod tests {
             );
         }
 
-        // 4. Scoped secret blocks injection with 403 when capability allows POST /repos/org/issues
-        //    or GET /repos/org/issues, but secret scope only permits GET /repos/org/pulls.
         let hits_before_secret_denials = upstream.hit_count();
         for bad_secret_req in [
             format!(
@@ -1083,7 +1052,6 @@ mod tests {
         assert_eq!(cap_denied_count, 5, "events: {events:?}");
         assert_eq!(secret_scope_denied_count, 2, "events: {events:?}");
 
-        // Verify serde serialization uses `capability_denied` and `secret_scope_denied`.
         let json_events = serde_json::to_string(&events).expect("serialize audit events");
         assert!(json_events.contains(r#""kind":"capability_denied""#));
         assert!(json_events.contains(r#""kind":"secret_scope_denied""#));
@@ -1114,7 +1082,6 @@ mod tests {
                 PortFilter::exact(port).expect("port"),
             ))
             .private_ip_policy(PrivateIpPolicy::AllowLoopbackOnly)
-            // dual.github.test matches BOTH read_only_hosts and a broader POST capability rule.
             .read_only_host("dual.github.test".parse().expect("host"))
             .capability(
                 HttpCapabilityRule::try_new(
@@ -1149,7 +1116,6 @@ mod tests {
         let mut vault_builder = SecretVault::builder();
         vault_builder
             .add_binding(scoped_secret)
-            // Even under LeaveOpaque, secret method/path scope violations must fail closed (403).
             .mismatch_action(PlaceholderMismatchAction::LeaveOpaque);
 
         let mut resolver = StaticResolver::new();
@@ -1172,7 +1138,6 @@ mod tests {
             .await
             .expect("spawn proxy");
 
-        // 1. read_only_hosts overrides broader POST capability on dual.github.test.
         let dual_get = format!(
             "GET http://dual.github.test:{port}/repos/org/info HTTP/1.1\r\nHost: dual.github.test:{port}\r\nConnection: close\r\n\r\n"
         );
@@ -1188,7 +1153,6 @@ mod tests {
             "read_only_hosts must block POST even when capabilities lists POST: {resp}"
         );
 
-        // 2. Encoded slash, encoded traversal, and matrix-parameter traversal are blocked at L7.
         for bad_path in [
             "/repos/org%2Fsub",
             "/repos/org/%2e%2e/other",
@@ -1204,7 +1168,6 @@ mod tests {
             );
         }
 
-        // 3. Basic auth & LeaveOpaque secret scope violations still return 403 and never reach upstream.
         let hits_before = upstream.hit_count();
         let basic_payload = BASE64_STD.encode(format!("x-access-token:{gh_placeholder}"));
         for bad_secret_req in [

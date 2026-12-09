@@ -1,10 +1,3 @@
-//! Stdio JSON-RPC 2.0 MCP server integration tests (`pumice mcp`).
-//!
-//! Verifies strict stdout hygiene (zero non-JSON-RPC bytes on stdout), protocol handshake,
-//! tool listing, output truncation, timeout & cancellation propagation, and the full MVP 1
-//! dogfood workflow (`create -> cp in -> checkpoint -> fork -> run -> rollback -> retry -> cp out
-//! -> rm`).
-
 #![allow(
     clippy::tests_outside_test_module,
     reason = "integration test crate defines top-level #[test] functions"
@@ -126,9 +119,7 @@ impl McpHarness {
     }
 
     async fn finish_and_check_clean(mut self) -> String {
-        // Close stdin so server exits cleanly.
         self.stdin.take();
-        // Verify ZERO trailing non-JSON lines appear before EOF.
         assert!(
             self.stdout_lines.next_line().await.unwrap().is_none(),
             "unexpected extra stdout output after closing stdin"
@@ -146,7 +137,6 @@ async fn mcp_handshake_tools_list_and_strict_stdout_hygiene() {
     let server = MockServer::start().await;
     let mut mcp = McpHarness::spawn(&server.socket_path);
 
-    // 1. initialize
     mcp.send(&json!({
         "jsonrpc": "2.0",
         "id": 1,
@@ -163,21 +153,17 @@ async fn mcp_handshake_tools_list_and_strict_stdout_hygiene() {
     assert_eq!(init["result"]["protocolVersion"], "2024-11-05");
     assert_eq!(init["result"]["serverInfo"]["name"], "pumice");
 
-    // 2. notifications/initialized + unknown notification (must emit ZERO stdout responses,
-    //    diagnostic on stderr)
     mcp.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }))
         .await;
     mcp.send(&json!({ "jsonrpc": "2.0", "method": "notifications/unknown_test_notice" }))
         .await;
 
-    // 3. ping (proves notifications produced no stdout frames before ping's response)
     mcp.send(&json!({ "jsonrpc": "2.0", "id": 2, "method": "ping" }))
         .await;
     let ping = mcp.recv().await;
     assert_eq!(ping["id"], 2);
     assert_eq!(ping["result"], json!({}));
 
-    // 4. tools/list must advertise all core MVP 1 tools + Path B workspace tools
     mcp.send(&json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list" }))
         .await;
     let listed = mcp.recv().await;
@@ -210,12 +196,10 @@ async fn mcp_handshake_tools_list_and_strict_stdout_hygiene() {
         assert!(names.contains(expected), "missing MCP tool `{expected}`");
     }
 
-    // 5. sandbox_capabilities tool call
     let caps = mcp.call_tool(4, "sandbox_capabilities", json!({})).await;
     assert_eq!(caps["daemon_version"], "0.1.0-mock");
     assert_eq!(caps["capabilities"]["in_place_rollback"], true);
 
-    // 6. Unknown method returns JSON-RPC error frame (not stdout junk)
     mcp.send(&json!({ "jsonrpc": "2.0", "id": 5, "method": "no/such/method" }))
         .await;
     let err_resp = mcp.recv().await;
@@ -239,7 +223,6 @@ async fn mcp_truncation_timeout_and_cancellation_propagation() {
         .await;
     let sb_id = created["sandbox"]["id"].as_str().unwrap().to_string();
 
-    // 1. Output truncation (> 80 KiB with default 64 KiB cap)
     let big = mcp
         .call_tool(
             2,
@@ -261,7 +244,6 @@ async fn mcp_truncation_timeout_and_cancellation_propagation() {
     assert!(stdout_str.ends_with(":TAILOUT"));
     assert!(stdout_str.contains("truncated"));
 
-    // 2a. Zero timeout must be rejected to match schema (`minimum: 1`)
     mcp.send(&json!({
         "jsonrpc": "2.0",
         "id": 30,
@@ -286,7 +268,6 @@ async fn mcp_truncation_timeout_and_cancellation_propagation() {
             .contains("timeout_ms")
     );
 
-    // 2. Timeout propagation (`timeout_ms: 120` on 10s sleep)
     let timed = mcp
         .call_tool(
             3,
@@ -304,7 +285,6 @@ async fn mcp_truncation_timeout_and_cancellation_propagation() {
     let cancels_after_timeout = server.state.cancelled_runs.load(Ordering::SeqCst);
     assert!(cancels_after_timeout >= 1);
 
-    // 3. Explicit MCP `notifications/cancelled` propagation
     mcp.send(&json!({
         "jsonrpc": "2.0",
         "id": 4,
@@ -334,7 +314,6 @@ async fn mcp_truncation_timeout_and_cancellation_propagation() {
     assert_eq!(cancel_sc["status"], "CANCELLED");
     assert_eq!(cancel_sc["exit_code"], 130);
 
-    // Wait briefly for server to observe the second stream drop.
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
     while server.state.cancelled_runs.load(Ordering::SeqCst) <= cancels_after_timeout {
         assert!(
@@ -353,7 +332,6 @@ async fn mcp_full_dogfood_workflow_end_to_end() {
     let tmp = tempfile::tempdir().unwrap();
     let mut mcp = McpHarness::spawn(&server.socket_path);
 
-    // Step 1: create base sandbox
     let base = mcp
         .call_tool(
             1,
@@ -363,7 +341,6 @@ async fn mcp_full_dogfood_workflow_end_to_end() {
         .await;
     let base_id = base["sandbox"]["id"].as_str().unwrap().to_string();
 
-    // Step 2: copy baseline seed file into base sandbox
     let seed_host = tmp.path().join("seed.txt");
     fs::write(&seed_host, b"baseline-v1").unwrap();
     let up = mcp
@@ -379,7 +356,6 @@ async fn mcp_full_dogfood_workflow_end_to_end() {
         .await;
     assert_eq!(up["bytes_transferred"], 11);
 
-    // Step 3: capture warm baseline checkpoint C0
     let ckpt = mcp
         .call_tool(
             3,
@@ -389,13 +365,11 @@ async fn mcp_full_dogfood_workflow_end_to_end() {
         .await;
     let ckpt_id = ckpt["checkpoint"]["id"].as_str().unwrap().to_string();
 
-    // Verify checkpoint_list sees it
     let ckpt_list = mcp
         .call_tool(4, "checkpoint_list", json!({ "sandbox_id": base_id }))
         .await;
     assert_eq!(ckpt_list["checkpoints"].as_array().unwrap().len(), 1);
 
-    // Step 4: fork isolated worker sandbox from C0
     let forked = mcp
         .call_tool(
             5,
@@ -406,7 +380,6 @@ async fn mcp_full_dogfood_workflow_end_to_end() {
     let fork_id = forked["sandbox"]["id"].as_str().unwrap().to_string();
     assert_eq!(forked["sandbox"]["epoch_id"], 1);
 
-    // Verify sandbox_list & sandbox_get
     let sb_list = mcp
         .call_tool(
             6,
@@ -420,7 +393,6 @@ async fn mcp_full_dogfood_workflow_end_to_end() {
         .await;
     assert_eq!(sb_get["id"], fork_id);
 
-    // Step 5: run mutating attempt #1 (writes dirty file that should disappear on rollback)
     let mutate = mcp
         .call_tool(
             8,
@@ -433,7 +405,6 @@ async fn mcp_full_dogfood_workflow_end_to_end() {
         .await;
     assert_eq!(mutate["exit_code"], 0);
 
-    // Confirm dirty file exists before rollback
     let check_dirty = mcp
         .call_tool(
             9,
@@ -444,14 +415,12 @@ async fn mcp_full_dogfood_workflow_end_to_end() {
     assert_eq!(check_dirty["exit_code"], 0);
     assert_eq!(check_dirty["stdout"], "bad-attempt");
 
-    // Step 6: in-place rollback back to C0
     let rb = mcp
         .call_tool(10, "sandbox_rollback", json!({ "sandbox_id": fork_id }))
         .await;
     assert_eq!(rb["epoch_id"], 2);
     assert_eq!(rb["dirty_pages_discarded"], 128);
 
-    // Step 7: retry after rollback — dirty file is gone, baseline seed file is intact!
     let verify_wiped = mcp
         .call_tool(
             11,
@@ -473,7 +442,6 @@ async fn mcp_full_dogfood_workflow_end_to_end() {
         .await;
     assert_eq!(write_good["exit_code"], 0);
 
-    // Step 8: copy out both baseline seed and retry result back to host
     let out_result = tmp.path().join("result.txt");
     let dl = mcp
         .call_tool(
@@ -503,7 +471,6 @@ async fn mcp_full_dogfood_workflow_end_to_end() {
         .await;
     assert_eq!(fs::read_to_string(&out_seed).unwrap(), "baseline-v1");
 
-    // Step 9: clean up sandboxes and checkpoint
     let rm_fork = mcp
         .call_tool(15, "sandbox_remove", json!({ "sandbox_id": fork_id }))
         .await;
@@ -531,7 +498,6 @@ async fn mcp_checkpoint_tree_recursive_remove_and_path_b_sandbox_options() {
     let server = MockServer::start().await;
     let mut mcp = McpHarness::spawn(&server.socket_path);
 
-    // Zero-trust secret collision in sandbox_create must fail cleanly with isError=true.
     mcp.send(&json!({
         "jsonrpc": "2.0",
         "id": 1,
@@ -555,7 +521,6 @@ async fn mcp_checkpoint_tree_recursive_remove_and_path_b_sandbox_options() {
     let bad_resp = mcp.recv().await;
     assert_eq!(bad_resp["result"]["isError"], true);
 
-    // Create sandbox with network + secret placeholder + workspace.
     let base = mcp
         .call_tool(
             2,
@@ -583,7 +548,6 @@ async fn mcp_checkpoint_tree_recursive_remove_and_path_b_sandbox_options() {
     assert_eq!(base["sandbox"]["network"]["enabled"], true);
     assert_eq!(base["sandbox"]["workspace"]["branch"], "main");
 
-    // Build C0 -> C1 -> C2 checkpoint tree.
     let c0 = mcp
         .call_tool(
             3,
@@ -652,7 +616,6 @@ async fn mcp_checkpoint_tree_recursive_remove_and_path_b_sandbox_options() {
         .unwrap()
         .to_string();
 
-    // Inspect checkpoint tree via `checkpoint_list` with `tree: true`.
     let listed = mcp
         .call_tool(
             9,
@@ -668,7 +631,6 @@ async fn mcp_checkpoint_tree_recursive_remove_and_path_b_sandbox_options() {
         c2
     );
 
-    // Recursive remove must fail while sb3 holds a live ref on descendant C2.
     mcp.send(&json!({
         "jsonrpc": "2.0",
         "id": 10,
@@ -770,7 +732,6 @@ async fn mcp_workspace_end_to_end_real_daemon_and_64k_bounding() {
     let spawned = DaemonServer::spawn_with_shutdown(DaemonConfig::from_cli(cli)).unwrap();
     let mgr = Arc::clone(&spawned.manager);
 
-    // Prepare real Git repo on host.
     let repo_dir = tmp.path().join("repo");
     fs::create_dir_all(&repo_dir).unwrap();
     run_git(&repo_dir, &["init", "-b", "main"]);
@@ -784,7 +745,6 @@ async fn mcp_workspace_end_to_end_real_daemon_and_64k_bounding() {
     run_git(&repo_dir, &["add", "."]);
     run_git(&repo_dir, &["commit", "-m", "init"]);
 
-    // Attach mock guest VirtioConsole to real `pumiced` for workspace_push / workspace_pull.
     let ctrl_sock = tmp.path().join("mcp-guest.sock");
     let listener = UnixListener::bind(&ctrl_sock).unwrap();
     let guest_root = tmp.path().join("guest-ws");
@@ -918,7 +878,6 @@ async fn mcp_workspace_end_to_end_real_daemon_and_64k_bounding() {
 
     let mut mcp = McpHarness::spawn(&sock);
 
-    // Empty host_path must be rejected rather than resolving to cwd.
     mcp.send(&json!({
         "jsonrpc": "2.0",
         "id": 100,
@@ -932,7 +891,6 @@ async fn mcp_workspace_end_to_end_real_daemon_and_64k_bounding() {
     let bad_snap = mcp.recv().await;
     assert_eq!(bad_snap["result"]["isError"], true);
 
-    // 1. workspace_snapshot
     let snap = mcp
         .call_tool(
             1,
@@ -949,7 +907,6 @@ async fn mcp_workspace_end_to_end_real_daemon_and_64k_bounding() {
     assert_eq!(snap["file_count"], 1);
     assert_eq!(snap["git_branch"], "main");
 
-    // 2. workspace_fork & workspace_branches
     let forked = mcp
         .call_tool(
             2,
@@ -962,7 +919,6 @@ async fn mcp_workspace_end_to_end_real_daemon_and_64k_bounding() {
     let branches = mcp.call_tool(3, "workspace_branches", json!({})).await;
     assert_eq!(branches["branches"].as_array().unwrap().len(), 2);
 
-    // 3. workspace_push into mock guest
     let push = mcp
         .call_tool(
             4,
@@ -974,7 +930,6 @@ async fn mcp_workspace_end_to_end_real_daemon_and_64k_bounding() {
     assert_eq!(push["written_entries"], 1);
     assert!(guest_root.join("main.rs").is_file());
 
-    // 4. Simulate guest edits (>80 KiB file so unified_patch triggers 64 KiB bounding!)
     let big_content = "line-of-agent-output\n".repeat(4_500);
     fs::write(guest_root.join("big_output.txt"), &big_content).unwrap();
     fs::write(guest_root.join("lib.rs"), "pub fn ok() -> bool { true }\n").unwrap();
@@ -992,7 +947,6 @@ async fn mcp_workspace_end_to_end_real_daemon_and_64k_bounding() {
         .await;
     assert_eq!(pull["file_count"], 3);
 
-    // 5. workspace_diff must bound >64 KiB unified_patch cleanly!
     let diff = mcp
         .call_tool(
             6,
@@ -1015,7 +969,6 @@ async fn mcp_workspace_end_to_end_real_daemon_and_64k_bounding() {
             .contains("truncated")
     );
 
-    // max_output_bytes: 0 must bound entries and patch strictly to empty + truncated.
     let diff_zero = mcp
         .call_tool(
             60,
@@ -1034,7 +987,6 @@ async fn mcp_workspace_end_to_end_real_daemon_and_64k_bounding() {
     assert_eq!(diff_zero["patch_truncated"], true);
     assert_eq!(diff_zero["truncated"], true);
 
-    // 6. workspace_merge_back (dry_run with omitted base_ref, drift check, then new-branch)
     let dry = mcp
         .call_tool(
             7,
@@ -1051,7 +1003,6 @@ async fn mcp_workspace_end_to_end_real_daemon_and_64k_bounding() {
     assert_eq!(dry["patch_truncated"], true);
     assert_eq!(dry["drift_truncated"], false);
 
-    // External host drift under `fail_on_any_drift` must fail cleanly on a plain copy of repo.
     let drift_dir = tmp.path().join("drift-host");
     fs::create_dir_all(&drift_dir).unwrap();
     fs::write(
@@ -1078,7 +1029,6 @@ async fn mcp_workspace_end_to_end_real_daemon_and_64k_bounding() {
     let drift_err = mcp.recv().await;
     assert_eq!(drift_err["result"]["isError"], true);
 
-    // Dry-run with conflicting host file returns bounded drift details cleanly.
     fs::write(drift_dir.join("lib.rs"), "pub fn ok() -> bool { false }\n").unwrap();
     let drift_dry = mcp
         .call_tool(
@@ -1121,7 +1071,6 @@ async fn mcp_workspace_end_to_end_real_daemon_and_64k_bounding() {
         "pub fn ok() -> bool { true }\n"
     );
 
-    // 7. workspace_remove
     let rm = mcp
         .call_tool(9, "workspace_remove", json!({ "branch": "agent-mcp" }))
         .await;
@@ -1140,7 +1089,6 @@ async fn mcp_wave3_tls_mitm_and_disk_tools_end_to_end() {
     let server = MockServer::start().await;
     let mut mcp = McpHarness::spawn(&server.socket_path);
 
-    // 1. Verify tools/list advertises all 7 `pumice_disk_*` tools.
     mcp.send(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }))
         .await;
     let listed = mcp.recv().await;
@@ -1158,7 +1106,6 @@ async fn mcp_wave3_tls_mitm_and_disk_tools_end_to_end() {
         assert!(names.contains(expected), "missing MCP tool `{expected}`");
     }
 
-    // 2. Full disk lifecycle via MCP tools.
     let created_disk = mcp
         .call_tool(
             2,
@@ -1213,7 +1160,6 @@ async fn mcp_wave3_tls_mitm_and_disk_tools_end_to_end() {
         .await;
     assert_eq!(rolled["disk"]["id"], "mcp-disk-1");
 
-    // 3. Sandbox create & fork with TLS Mode 1/2 and `disk` attachment.
     let sb = mcp
         .call_tool(
             8,
@@ -1282,7 +1228,6 @@ async fn mcp_wave3_tls_mitm_and_disk_tools_end_to_end() {
     assert_eq!(forked["sandbox"]["disk"]["disk_id"], "mcp-disk-clone");
     assert_eq!(forked["sandbox"]["disk"]["read_only"], true);
 
-    // Deleting an attached disk must return tool error (`isError: true`).
     mcp.send(&json!({
         "jsonrpc": "2.0",
         "id": 11,
@@ -1296,7 +1241,6 @@ async fn mcp_wave3_tls_mitm_and_disk_tools_end_to_end() {
     let attached_err = mcp.recv().await;
     assert_eq!(attached_err["result"]["isError"], true);
 
-    // Detach by removing sandbox, then delete disk cleanly.
     let _ = mcp
         .call_tool(
             12,
@@ -1327,7 +1271,6 @@ async fn mcp_v03_image_cas_and_pty_session_tools_end_to_end() {
     let images_dir = tmp.path().join("images");
     fs::create_dir_all(&images_dir).unwrap();
 
-    // Populate two CAS-backed images sharing a 4 KiB blob.
     let cas_dir = pumice_cli::image_build::resolve_image_cas_dir(&images_dir);
     let store = pumice_cas::ImageCasStore::open(&cas_dir).unwrap();
     let shared = vec![0x11u8; 4096];
@@ -1369,7 +1312,6 @@ async fn mcp_v03_image_cas_and_pty_session_tools_end_to_end() {
 
     let mut mcp = McpHarness::spawn(&server.socket_path);
 
-    // 1. tools/list advertises all 6 new v0.3 Wave 1 MCP tools.
     mcp.send(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }))
         .await;
     let listed = mcp.recv().await;
@@ -1386,7 +1328,6 @@ async fn mcp_v03_image_cas_and_pty_session_tools_end_to_end() {
         assert!(names.contains(expected), "missing MCP tool `{expected}`");
     }
 
-    // 2. Image list -> inspect -> rm -> gc over stdio JSON-RPC.
     let img_ls = mcp
         .call_tool(2, "pumice_image_list", json!({ "images_dir": images_dir }))
         .await;
@@ -1419,7 +1360,6 @@ async fn mcp_v03_image_cas_and_pty_session_tools_end_to_end() {
     assert_eq!(img_gc["reclaimed_bytes"], 4096);
     assert_eq!(img_gc["remaining_images"], 1);
 
-    // Invalid image name returns tool error cleanly without stdout corruption.
     mcp.send(&json!({
         "jsonrpc": "2.0",
         "id": 6,
@@ -1433,13 +1373,11 @@ async fn mcp_v03_image_cas_and_pty_session_tools_end_to_end() {
     let bad_img = mcp.recv().await;
     assert_eq!(bad_img["result"]["isError"], true);
 
-    // 3. Named persistent PTY session list & close via MCP against MockServer.
     let sb = mcp
         .call_tool(7, "sandbox_create", json!({ "name": "mcp-pty-sb" }))
         .await;
     let sb_id = sb["sandbox"]["id"].as_str().unwrap().to_string();
 
-    // Open a named detached PTY session directly via gRPC RunInteractive so MCP can list & close it.
     let sock = server.socket_path.clone();
     let endpoint = tonic::transport::Endpoint::try_from("http://[::]:50051").unwrap();
     let channel = endpoint
@@ -1523,7 +1461,6 @@ async fn mcp_v03_image_cas_and_pty_session_tools_end_to_end() {
         .await;
     assert_eq!(after_close["sessions"].as_array().unwrap().len(), 0);
 
-    // Unknown schema properties (e.g. typo `image_dir`) must fail instead of falling back to defaults.
     mcp.send(&json!({
         "jsonrpc": "2.0",
         "id": 11,
@@ -1539,7 +1476,6 @@ async fn mcp_v03_image_cas_and_pty_session_tools_end_to_end() {
 
     let _ = mcp.finish_and_check_clean().await;
 
-    // 4. Verify `PUMICE_IMAGES_DIR` env fallback works when `images_dir` argument is omitted.
     let mut mcp_env = McpHarness::spawn_with_env(
         &server.socket_path,
         &[("PUMICE_IMAGES_DIR", images_dir.as_path())],
@@ -1572,8 +1508,6 @@ async fn mcp_v03_hot_reload_network_and_reload_secrets_end_to_end() {
     let server = MockServer::start().await;
     let mut mcp = McpHarness::spawn(&server.socket_path);
 
-    // 1. Verify tools/list advertises `sandbox_update_network` and `sandbox_reload_secrets`
-    //    with strict schemas (`additionalProperties: false`).
     mcp.send(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }))
         .await;
     let listed = mcp.recv().await;
@@ -1589,14 +1523,12 @@ async fn mcp_v03_hot_reload_network_and_reload_secrets_end_to_end() {
         assert_eq!(tool["inputSchema"]["additionalProperties"], false);
     }
 
-    // 2. Boot a sandbox without networking.
     let sb = mcp
         .call_tool(2, "sandbox_create", json!({ "name": "mcp-hot-reload" }))
         .await;
     let sb_id = sb["sandbox"]["id"].as_str().unwrap().to_string();
     assert!(sb["sandbox"].get("network").is_none());
 
-    // 3. Hot-enable networking with allowlist, TLS Mode 1/2, and secret placeholder.
     let enabled = mcp
         .call_tool(
             3,
@@ -1633,7 +1565,6 @@ async fn mcp_v03_hot_reload_network_and_reload_secrets_end_to_end() {
     assert_eq!(enabled["network"]["mitm_enabled"], true);
     assert_eq!(enabled["sandbox"]["network"]["enabled"], true);
 
-    // 4. Reload secrets in place (`secrets` omitted).
     let reloaded_inplace = mcp
         .call_tool(4, "sandbox_reload_secrets", json!({ "sandbox_id": sb_id }))
         .await;
@@ -1646,7 +1577,6 @@ async fn mcp_v03_hot_reload_network_and_reload_secrets_end_to_end() {
         json!(["OPENAI_API_KEY"])
     );
 
-    // 5. Replace secrets via `sandbox_reload_secrets`.
     let reloaded_replace = mcp
         .call_tool(
             5,
@@ -1677,7 +1607,6 @@ async fn mcp_v03_hot_reload_network_and_reload_secrets_end_to_end() {
             .starts_with("pumice_secret_")
     );
 
-    // 6. Unknown-key & invalid-argument rejections return `isError: true` cleanly before RPC.
     let rpcs_before_bad = server
         .state
         .total_rpcs
@@ -1794,7 +1723,6 @@ async fn mcp_v03_hot_reload_network_and_reload_secrets_end_to_end() {
         "client-side MCP validation failures must not issue RPCs"
     );
 
-    // 7. Disable networking via `sandbox_update_network` and confirm `reload_secrets` fails.
     let disabled = mcp
         .call_tool(
             200,

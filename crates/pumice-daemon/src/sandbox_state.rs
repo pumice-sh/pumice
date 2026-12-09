@@ -1,5 +1,3 @@
-//! Explicit sandbox state machine (`SandboxPhase`), error types, and wire-to-gRPC mappers.
-
 use std::collections::HashMap;
 use std::path::PathBuf;
 

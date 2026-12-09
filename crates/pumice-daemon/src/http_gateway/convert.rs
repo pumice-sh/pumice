@@ -1,5 +1,3 @@
-//! Lossless conversions between `pumice_proto::v1` gRPC messages and REST/JSON DTOs.
-
 use std::collections::{BTreeMap, HashMap};
 
 use pumice_proto::v1::{

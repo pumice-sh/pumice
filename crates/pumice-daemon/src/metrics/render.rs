@@ -1,5 +1,3 @@
-//! Prometheus text exposition rendering and live daemon gauge collection.
-
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs;
@@ -31,7 +29,6 @@ pub(super) fn render_prometheus_sync(metrics: &DaemonMetrics) -> String {
 fn format_prometheus(metrics: &DaemonMetrics, live: &LiveDaemonSnapshot) -> String {
     let mut out = String::with_capacity(4096);
 
-    // Active sandboxes + state breakdown
     write_metric_header(
         &mut out,
         "pumice_sandboxes_active",
@@ -73,7 +70,6 @@ fn format_prometheus(metrics: &DaemonMetrics, live: &LiveDaemonSnapshot) -> Stri
         live.pty_sessions_active
     );
 
-    // Spare-pool gauges & hit/miss counters
     write_metric_header(
         &mut out,
         "pumice_spare_pool_warm",
@@ -138,7 +134,6 @@ fn format_prometheus(metrics: &DaemonMetrics, live: &LiveDaemonSnapshot) -> Stri
         metrics.inner.standby_pool_misses.load(Ordering::Relaxed)
     );
 
-    // Fork & rollback latency histograms
     let fork_hist = metrics.inner.fork_latency.snapshot();
     write_histogram(
         &mut out,
@@ -155,7 +150,6 @@ fn format_prometheus(metrics: &DaemonMetrics, live: &LiveDaemonSnapshot) -> Stri
         &rollback_hist,
     );
 
-    // Proxy block & scrub counters
     let policy_blocks = metrics.inner.proxy_blocks_policy.load(Ordering::Relaxed);
     let ssrf_blocks = metrics.inner.proxy_blocks_ssrf.load(Ordering::Relaxed);
     let secret_blocks = metrics
@@ -223,7 +217,6 @@ fn format_prometheus(metrics: &DaemonMetrics, live: &LiveDaemonSnapshot) -> Stri
         metrics.inner.proxy_scrubs.load(Ordering::Relaxed)
     );
 
-    // Persistent disk leases
     write_metric_header(
         &mut out,
         "pumice_disk_leases_active",
@@ -273,7 +266,6 @@ fn format_prometheus(metrics: &DaemonMetrics, live: &LiveDaemonSnapshot) -> Stri
         metrics.inner.disk_leases_released.load(Ordering::Relaxed)
     );
 
-    // Daemon process resource gauges
     write_metric_header(
         &mut out,
         "pumice_daemon_uptime_seconds",

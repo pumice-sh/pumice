@@ -842,7 +842,6 @@ mod tests {
         .unwrap_err();
         assert!(size_err.to_string().contains("max_bytes"), "err={size_err}");
 
-        // `extract_tar_file_no_symlinks` rejects even in-tree symlinks cleanly.
         let sym_tar = outer.path().join("in-tree-sym.tar");
         {
             let f = File::create(&sym_tar).unwrap();

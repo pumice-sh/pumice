@@ -3,12 +3,6 @@
     reason = "integration test crate defines top-level #[test] functions"
 )]
 
-//! Integration tests for Wave 3 Remote Agent CLI & Stdio-to-HTTP MCP Bridge:
-//! - `pumice mcp --remote-url ... --token ...` against an in-process `HttpGatewayServer`
-//! - `pumice mcp --profile agent` local UDS 7-tool surface
-//! - `pumice workspace push --remote ...` / `pull --remote ...` / `merge-back --remote ...`
-//!   incremental sync, `--dry-run`, `.git` hard block, and Host-RCE `--allow-high-risk` gating.
-
 mod common;
 
 use std::collections::{BTreeSet, HashMap};
@@ -21,7 +15,7 @@ use std::time::Duration;
 
 use clap::Parser;
 use common::MockServer;
-use pumice_cas::{BranchName, Digest, IngestOptions};
+use pumice_cas::{BranchName, IngestOptions};
 use pumice_cli::remote_http::RemoteHttpClient;
 use pumice_cli::remote_sync::{remote_pull, remote_push};
 use pumice_daemon::config::{CliArgs, DaemonConfig};
@@ -413,7 +407,6 @@ async fn remote_mcp_stdio_bridge_enforces_7_tools_agent_scope_and_stdout_hygiene
     let op_token = "operator-token-32-chars-minimum!!";
     let (addr, mgr, shutdown_tx, gw_join) = spawn_gateway(&tmp, op_token).await;
 
-    // Populate two CAS branches (`main` and `agent/sb-1`) so `workspace_diff` works.
     let ws = tmp.path().join("ws");
     fs::create_dir_all(&ws).unwrap();
     fs::write(ws.join("lib.rs"), "pub fn v() -> u32 { 1 }\n").unwrap();
@@ -447,7 +440,6 @@ async fn remote_mcp_stdio_bridge_enforces_7_tools_agent_scope_and_stdout_hygiene
     mgr.register_managed_sandbox("sb-1".into(), String::new(), None, Some(console))
         .unwrap();
 
-    // Mint a scoped Agent token bound to `sb-1` and `agent/sb-1`.
     let (mint_status, mint_json) = send_gateway_json(
         addr,
         "POST",
@@ -462,11 +454,9 @@ async fn remote_mcp_stdio_bridge_enforces_7_tools_agent_scope_and_stdout_hygiene
     assert_eq!(mint_status, 201);
     let agent_tok = mint_json["token"].as_str().unwrap().to_owned();
 
-    // Also verify trailing `/mcp/` URL normalization works seamlessly.
     let remote_url = format!("http://{addr}/mcp/");
     let mut mcp = McpProcess::spawn(&["mcp", "--remote-url", &remote_url, "--token", &agent_tok]);
 
-    // 1. initialize
     mcp.send(&json!({
         "jsonrpc": "2.0",
         "id": 1,
@@ -478,7 +468,6 @@ async fn remote_mcp_stdio_bridge_enforces_7_tools_agent_scope_and_stdout_hygiene
     assert_eq!(init_resp["id"], 1);
     assert_eq!(init_resp["result"]["protocolVersion"], "2024-11-05");
 
-    // 2. notifications/initialized -> 202 Accepted -> ZERO stdout output.
     mcp.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }))
         .await;
     mcp.send(&json!({ "jsonrpc": "2.0", "id": 2, "method": "ping" }))
@@ -487,7 +476,6 @@ async fn remote_mcp_stdio_bridge_enforces_7_tools_agent_scope_and_stdout_hygiene
     assert_eq!(ping_resp["id"], 2);
     assert_eq!(ping_resp["result"], json!({}));
 
-    // 3. tools/list returns strictly the 7 policy-safe tools.
     mcp.send(&json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list" }))
         .await;
     let list_resp = mcp.recv().await;
@@ -512,7 +500,6 @@ async fn remote_mcp_stdio_bridge_enforces_7_tools_agent_scope_and_stdout_hygiene
     .collect();
     assert_eq!(tool_names, expected_7);
 
-    // 4. Write + read + exec + diff within agent scope succeed.
     mcp.send(&json!({
         "jsonrpc": "2.0",
         "id": 4,
@@ -571,7 +558,6 @@ async fn remote_mcp_stdio_bridge_enforces_7_tools_agent_scope_and_stdout_hygiene
     let diff_resp = mcp.recv().await;
     assert_eq!(diff_resp["result"]["isError"], false);
 
-    // 5. Scope enforcement: mismatched sandbox_id or workspace_branch yields -32003.
     mcp.send(&json!({
         "jsonrpc": "2.0",
         "id": 8,
@@ -600,7 +586,6 @@ async fn remote_mcp_stdio_bridge_enforces_7_tools_agent_scope_and_stdout_hygiene
     assert_eq!(bad_branch["id"], 9);
     assert_eq!(bad_branch["error"]["code"], -32003);
 
-    // 6. Disallowed operator tool & malformed JSON frame yield clean JSON-RPC error frames.
     mcp.send(&json!({
         "jsonrpc": "2.0",
         "id": 10,
@@ -629,7 +614,6 @@ async fn remote_mcp_stdio_bridge_enforces_7_tools_agent_scope_and_stdout_hygiene
 
 #[tokio::test]
 async fn remote_mcp_stdio_bridge_auth_errors_and_non_loopback_token_guard() {
-    // 1. Non-loopback remote URL without `--token` must fail fast before network I/O.
     let no_tok = run_pumice_cli(&["mcp", "--remote-url", "https://198.51.100.10:8443"]).await;
     assert!(!no_tok.status.success());
     assert!(
@@ -642,7 +626,6 @@ async fn remote_mcp_stdio_bridge_auth_errors_and_non_loopback_token_guard() {
         "unexpected stderr: {err_txt}"
     );
 
-    // 2. HTTP 401/403 from remote gateway emits clean JSON-RPC error frame and never leaks token.
     let tmp = TempDir::new().unwrap();
     let (addr, _mgr, shutdown_tx, gw_join) =
         spawn_gateway(&tmp, "expected-operator-token-32-bytes!!").await;
@@ -713,7 +696,6 @@ async fn local_mcp_agent_profile_exposes_only_7_tools_and_rejects_full_tools() {
     .collect();
     assert_eq!(names, expected);
 
-    // Non-agent tools (`sandbox_create`, `sandbox_run`, `workspace_snapshot`) must be rejected.
     for (idx, forbidden) in ["sandbox_create", "sandbox_run", "workspace_snapshot"]
         .into_iter()
         .enumerate()
@@ -731,7 +713,6 @@ async fn local_mcp_agent_profile_exposes_only_7_tools_and_rejects_full_tools() {
         assert_eq!(err["error"]["code"], -32601);
     }
 
-    // Create sandbox via full local client so we can exercise agent-profile tools over UDS.
     let created_out = run_pumice_cli(&[
         "--socket",
         &sock,
@@ -858,7 +839,6 @@ async fn remote_workspace_push_pull_round_trip_and_merge_guard_enforcement() {
     let (addr, mgr, shutdown_tx, gw_join) = spawn_gateway(&tmp, op_token).await;
     let remote_url = format!("http://{addr}");
 
-    // 1. Prepare local Git worktree with duplicate content and `.git` metadata.
     let local_dir = tmp.path().join("local_repo");
     fs::create_dir_all(local_dir.join(".git")).unwrap();
     fs::write(local_dir.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
@@ -868,7 +848,6 @@ async fn remote_workspace_push_pull_round_trip_and_merge_guard_enforcement() {
     fs::write(local_dir.join("dup_a.txt"), "identical payload\n").unwrap();
     fs::write(local_dir.join("dup_b.txt"), "identical payload\n").unwrap();
 
-    // 2. Push to `remote/base` -> 4 files, 3 unique blobs uploaded.
     let push_out = run_pumice_cli(&[
         "--json",
         "workspace",
@@ -892,7 +871,6 @@ async fn remote_workspace_push_pull_round_trip_and_merge_guard_enforcement() {
     assert_eq!(push_json["file_count"], 4);
     assert_eq!(push_json["uploaded_blobs"], 3);
 
-    // 3. Second push to `remote/base2` is incremental (0 missing blobs!).
     let push2_out = run_pumice_cli(&[
         "--json",
         "workspace",
@@ -911,7 +889,6 @@ async fn remote_workspace_push_pull_round_trip_and_merge_guard_enforcement() {
     assert_eq!(push2_json["missing_blobs"], 0);
     assert_eq!(push2_json["uploaded_blobs"], 0);
 
-    // 4. Simulate remote edits committed on `remote/agent`.
     let remote_stage = tmp.path().join("remote_stage");
     fs::create_dir_all(remote_stage.join("src")).unwrap();
     fs::write(
@@ -932,7 +909,6 @@ async fn remote_workspace_push_pull_round_trip_and_merge_guard_enforcement() {
         )
         .unwrap();
 
-    // 5. `pull --dry-run` previews diff without mutating `local_dir`.
     let pull_dry = run_pumice_cli(&[
         "--json",
         "workspace",
@@ -964,7 +940,6 @@ async fn remote_workspace_push_pull_round_trip_and_merge_guard_enforcement() {
     assert!(local_dir.join("old.txt").exists());
     assert!(!local_dir.join("src/extra.rs").exists());
 
-    // 6. Real `pull` applies changes and preserves `.git/HEAD`.
     let pull_real = run_pumice_cli(&[
         "--json",
         "workspace",
@@ -999,7 +974,6 @@ async fn remote_workspace_push_pull_round_trip_and_merge_guard_enforcement() {
         "ref: refs/heads/main\n"
     );
 
-    // 7. High-risk surface `.vscode/tasks.json` is blocked by default, warns in dry-run, succeeds with `--allow-high-risk`.
     let risky_stage = tmp.path().join("risky_stage");
     fs::create_dir_all(risky_stage.join("src")).unwrap();
     fs::create_dir_all(risky_stage.join(".vscode")).unwrap();
@@ -1093,7 +1067,6 @@ async fn remote_workspace_push_pull_round_trip_and_merge_guard_enforcement() {
     assert!(String::from_utf8_lossy(&risky_allowed.stderr).contains(".vscode/tasks.json"));
     assert!(local_dir.join(".vscode/tasks.json").exists());
 
-    // 8. `.git/hooks/pre-commit` inside remote delta is UNCONDITIONALLY blocked even with `--allow-high-risk`.
     let git_poison = tmp.path().join("git_poison");
     fs::create_dir_all(git_poison.join(".git/hooks")).unwrap();
     fs::write(
@@ -1139,8 +1112,6 @@ async fn remote_workspace_push_pull_round_trip_and_merge_guard_enforcement() {
     );
     assert!(!local_dir.join(".git/hooks/pre-commit").exists());
 
-    // 9. `pumice workspace merge-back --remote ...` respects `--allow-high-risk` & prints warnings,
-    //    while `--allow-high-risk` without `--remote` fails clearly.
     let no_remote_allow = run_pumice_cli(&[
         "workspace",
         "merge-back",
@@ -1217,9 +1188,6 @@ async fn remote_workspace_push_pull_round_trip_and_merge_guard_enforcement() {
     assert!(String::from_utf8_lossy(&mb_allowed.stderr).contains(".vscode/tasks.json"));
     assert!(merge_host.join(".vscode/tasks.json").exists());
 
-    // Guard against unused import warning if Digest helper isn't otherwise referenced directly.
-    let _ = Digest::from_bytes(b"");
-
     let _ = shutdown_tx.send(());
     let _ = gw_join.await;
 }
@@ -1231,7 +1199,6 @@ async fn remote_workspace_push_dry_run_and_pull_drift_detection() {
     let (addr, mgr, shutdown_tx, gw_join) = spawn_gateway(&tmp, op_token).await;
     let remote_url = format!("http://{addr}");
 
-    // 1. Non-existent directory and symlink root are rejected cleanly on push.
     let missing_dir = tmp.path().join("does_not_exist");
     let missing_out = run_pumice_cli(&[
         "workspace",
@@ -1267,7 +1234,6 @@ async fn remote_workspace_push_dry_run_and_pull_drift_detection() {
     assert!(!sym_out.status.success());
     assert!(String::from_utf8_lossy(&sym_out.stderr).contains("symlink"));
 
-    // 2. `push --dry-run` reports missing blobs without mutating remote store.
     let local_dir = tmp.path().join("drift_repo");
     fs::create_dir_all(&local_dir).unwrap();
     fs::write(local_dir.join("a.txt"), "base-a\n").unwrap();
@@ -1305,7 +1271,6 @@ async fn remote_workspace_push_dry_run_and_pull_drift_detection() {
         "dry-run push must not create branch on remote"
     );
 
-    // Real push creates `drift/base`.
     let real_push = run_pumice_cli(&[
         "--json",
         "workspace",
@@ -1321,7 +1286,6 @@ async fn remote_workspace_push_dry_run_and_pull_drift_detection() {
     .await;
     assert!(real_push.status.success());
 
-    // Remote agent updates `a.txt`, deletes `b.txt`, adds `d.txt`, leaves `c.txt` untouched.
     let agent_stage = tmp.path().join("agent_stage");
     fs::create_dir_all(&agent_stage).unwrap();
     fs::write(agent_stage.join("a.txt"), "remote-updated-a\n").unwrap();
@@ -1337,8 +1301,6 @@ async fn remote_workspace_push_dry_run_and_pull_drift_detection() {
         )
         .unwrap();
 
-    // 3. Conflicting local drift on `a.txt` (modified locally + remotely) and `d.txt` (added locally + remotely)
-    //    and `b.txt` (modified locally while deleted remotely) must be detected on `--dry-run` and blocked on real pull!
     fs::write(local_dir.join("a.txt"), "host-local-conflict-a\n").unwrap();
     fs::write(local_dir.join("b.txt"), "host-local-modified-b\n").unwrap();
     fs::write(local_dir.join("d.txt"), "host-local-added-d\n").unwrap();
@@ -1408,8 +1370,6 @@ async fn remote_workspace_push_dry_run_and_pull_drift_detection() {
         "host-local-added-d\n"
     );
 
-    // 4. Non-conflicting local drift (`c.txt` edited locally + `local_note.txt` added locally)
-    //    succeeds and preserves local edits!
     fs::write(local_dir.join("a.txt"), "base-a\n").unwrap();
     fs::write(local_dir.join("b.txt"), "base-b\n").unwrap();
     fs::remove_file(local_dir.join("d.txt")).unwrap();
@@ -1553,7 +1513,6 @@ async fn remote_https_custom_ca_accepts_mcp_and_workspace_sync_and_fails_closed_
         spawn_tls_gateway(&tmp, op_token).await;
     let tls_url = format!("https://{tls_addr}");
 
-    // Register a mock sandbox and mint a scoped Agent token via the TLS gateway.
     let ctrl_sock = tmp.path().join("ctrl-tls.sock");
     let _guest = spawn_mock_guest_console(&ctrl_sock).await;
     let console = Arc::new(
@@ -1564,7 +1523,6 @@ async fn remote_https_custom_ca_accepts_mcp_and_workspace_sync_and_fails_closed_
     mgr.register_managed_sandbox("sb-tls".into(), String::new(), None, Some(console))
         .unwrap();
 
-    // 1. RemoteHttpClient WITHOUT `--ca-cert` MUST fail closed rejecting the untrusted CA.
     let untrusted_client =
         RemoteHttpClient::new(&tls_url, Some(op_token.to_owned())).expect("client builds");
     let untrusted_uri = untrusted_client.resolve_endpoint("/v1/healthz").unwrap();
@@ -1577,7 +1535,6 @@ async fn remote_https_custom_ca_accepts_mcp_and_workspace_sync_and_fails_closed_
         "expected TLS handshake rejection without --ca-cert, got: {untrusted_err:#}"
     );
 
-    // 2. RemoteHttpClient WITH `--ca-cert` succeeds over real `https://`.
     let trusted_client = RemoteHttpClient::new_with_ca_cert(
         &tls_url,
         Some(op_token.to_owned()),
@@ -1598,8 +1555,6 @@ async fn remote_https_custom_ca_accepts_mcp_and_workspace_sync_and_fails_closed_
         .expect("mint agent token over HTTPS with custom CA");
     let agent_tok = mint_resp["token"].as_str().unwrap().to_owned();
 
-    // 3. `remote_push` & `remote_pull` succeed over real `https://` WITH `--ca-cert`,
-    //    and `pumice workspace push` WITHOUT `--ca-cert` fails closed.
     let local_dir = tmp.path().join("tls_ws");
     fs::create_dir_all(local_dir.join("src")).unwrap();
     fs::write(local_dir.join("src/lib.rs"), "pub fn tls() -> u32 { 1 }\n").unwrap();
@@ -1661,7 +1616,6 @@ async fn remote_https_custom_ca_accepts_mcp_and_workspace_sync_and_fails_closed_
         "pub fn tls() -> u32 { 2 }\n"
     );
 
-    // Also verify `PUMICE_CA_CERT` env var works on CLI subcommands.
     fs::write(local_dir.join("src/lib.rs"), "pub fn tls() -> u32 { 3 }\n").unwrap();
     let push_env_out = Command::new(pumice_bin())
         .env("PUMICE_CA_CERT", &ca_pem_path)
@@ -1686,7 +1640,6 @@ async fn remote_https_custom_ca_accepts_mcp_and_workspace_sync_and_fails_closed_
         String::from_utf8_lossy(&push_env_out.stderr)
     );
 
-    // 4. `pumice mcp --remote-url https://...` WITHOUT `--ca-cert` fails closed on TLS handshake.
     let mcp_url = format!("{tls_url}/mcp");
     let mut mcp_untrusted =
         McpProcess::spawn(&["mcp", "--remote-url", &mcp_url, "--token", &agent_tok]);
@@ -1714,7 +1667,6 @@ async fn remote_https_custom_ca_accepts_mcp_and_workspace_sync_and_fails_closed_
     let (code, _) = mcp_untrusted.finish().await;
     assert_eq!(code, 0);
 
-    // 5. `pumice mcp --remote-url https://... --ca-cert ...` completes real JSON-RPC round-trips.
     let mut mcp_trusted = McpProcess::spawn(&[
         "mcp",
         "--remote-url",
@@ -1795,7 +1747,6 @@ async fn remote_workspace_pull_detects_same_byte_length_conflict_via_diff_old_di
         String::from_utf8_lossy(&push_out.stderr)
     );
 
-    // Remote agent modifies `same_len.txt` with exact same 9-byte length and deletes `removed.txt`.
     let remote_stage = tmp.path().join("same_len_remote");
     fs::create_dir_all(&remote_stage).unwrap();
     fs::write(remote_stage.join("same_len.txt"), "agnt-456\n").unwrap();
@@ -1809,7 +1760,6 @@ async fn remote_workspace_pull_detects_same_byte_length_conflict_via_diff_old_di
         )
         .unwrap();
 
-    // Host locally edits BOTH files with the exact same 9-byte length as base!
     fs::write(local_dir.join("same_len.txt"), "host-789\n").unwrap();
     fs::write(local_dir.join("removed.txt"), "del-host\n").unwrap();
 

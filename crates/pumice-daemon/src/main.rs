@@ -1,5 +1,3 @@
-//! Entrypoint for the `pumiced` local sandbox daemon binary.
-
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -28,8 +26,6 @@ fn main() -> ExitCode {
 
     set_default_rootfs_fs(config.rootfs_fs);
 
-    // Pin the daemon process (and all Tokio worker threads created below) to non-LP-E P-cores
-    // on hybrid hosts so fork-to-exec and rollback latency do not jitter onto LP-E island cores.
     if let Some(cpus) = pin_process_to_perf_cores() {
         info!(cpus = ?cpus, count = cpus.len(), "pinned pumiced to performance CPU cores");
     }
@@ -131,8 +127,6 @@ async fn run_daemon(config: DaemonConfig) -> anyhow::Result<()> {
     let http_allow_remote = config.http_allow_remote;
     let http_agent_token = config.http_agent_token.clone();
 
-    // Install SIGTERM/SIGINT handlers before any listener binds so clients polling /v1/healthz
-    // cannot send SIGTERM during the startup window before the signal handler is registered.
     let shutdown = ShutdownSignal::install();
     let bound = DaemonServer::bind(config)?;
     let metrics_server = match metrics_addr {

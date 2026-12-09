@@ -27,12 +27,9 @@ use crate::spare_pool::SpareVmmPool;
 use crate::vmm_proc::VmmProcess;
 use crate::workspace_cas::WorkspaceCasManager;
 
-/// Default cold boot timeout if the request leaves `boot_timeout_ms == 0`.
 pub(crate) const DEFAULT_BOOT_TIMEOUT_MS: u64 = 15_000;
-/// Timeout for post-fork / post-rollback agent `Ping` liveness check.
 pub(crate) const AGENT_PING_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// Active command cancellation hook stored while a sandbox is in `Running`.
 #[derive(Debug)]
 pub(crate) struct ActiveRunHandle {
     pub(crate) req_id: u64,
@@ -41,7 +38,6 @@ pub(crate) struct ActiveRunHandle {
     pub(crate) abort_tx: oneshot::Sender<String>,
 }
 
-/// Per-sandbox mutable state guarded by [`SandboxManager`].
 #[derive(Debug)]
 pub(crate) struct SandboxEntry {
     pub(crate) id: String,
@@ -85,9 +81,6 @@ impl SandboxEntry {
         self.to_proto_with_serial_tail(serial_tail)
     }
 
-    /// Lightweight `SandboxInfo` conversion for the rollback hot path: avoids locking the live
-    /// VMM's 64 KiB `SerialTailBuffer`, UTF-8 scanning it, and serializing it over gRPC on every
-    /// rollback. Crashed/failed sandboxes still return their captured `self.serial_log_tail`.
     pub(crate) fn to_proto_light(&self) -> SandboxInfo {
         self.to_proto_with_serial_tail(self.serial_log_tail.clone())
     }
@@ -114,9 +107,6 @@ impl SandboxEntry {
         }
     }
 
-    /// Return `default_env` with per-sandbox ephemeral proxy URLs, secret placeholder keys, and
-    /// MITM CA bundle env vars (including `GIT_SSL_CAINFO`) stripped so checkpoints never persist
-    /// parent-specific proxy addresses, tokens, or ephemeral CA paths (ADR-0001).
     pub(crate) fn checkpoint_safe_env(&self) -> HashMap<String, String> {
         let mut env = self.default_env.clone();
         for key in &self.proxy_env_keys {
@@ -501,8 +491,6 @@ impl SandboxManager {
         match rb_res {
             Ok((epoch_id, dirty_pages, rollback_us)) => {
                 crate::metrics::DaemonMetrics::global().observe_rollback_micros(rollback_us);
-                // Guest tmpfs overlay reverted to the parent checkpoint; drop any cached CAS
-                // workspace tree so the next push computes a full sync instead of a stale delta.
                 self.workspaces.remove_sandbox(sandbox_id);
                 let mut guard = self
                     .sandboxes
@@ -754,7 +742,6 @@ impl SandboxManager {
         Ok(entry.to_proto())
     }
 
-    /// Attach persistent disk metadata and its lease guard to a sandbox entry.
     pub(crate) fn attach_disk(
         &self,
         sandbox_id: &str,
@@ -773,7 +760,6 @@ impl SandboxManager {
         Ok(entry.to_proto())
     }
 
-    /// Update the attached [`SandboxWorkspaceInfo`] metadata on a sandbox entry.
     pub(crate) fn set_workspace_info(
         &self,
         sandbox_id: &str,
@@ -1036,7 +1022,6 @@ mod tests {
                 buf.extend_from_slice(&tmp_buf[..n]);
             };
             assert_eq!(cancel_frame.header.msg_type, MsgType::ExecCancel);
-            // Keep socket open for Run #2 until client disconnects on remove_sandbox.
             while conn.read(&mut tmp_buf).await.unwrap_or(0) > 0 {}
         });
 
@@ -1085,7 +1070,6 @@ mod tests {
         let aborted = stream.recv().await.unwrap().unwrap_err();
         assert_eq!(aborted.code(), tonic::Code::Aborted);
 
-        // Verify a stale finish_run_to_ready(req_id_1) cannot clobber a subsequent Run #2.
         let stream2 = mgr
             .run_command(RunCommandParams {
                 sandbox_id: "sb-fork".into(),
@@ -1101,7 +1085,6 @@ mod tests {
             mgr.get_sandbox("sb-fork").unwrap().state,
             SandboxState::Running as i32
         );
-        // Simulate delayed cleanup from Run #1 (req_id = 1) while Run #2 (req_id = 2) is active.
         mgr.finish_run_to_ready("sb-fork", 1);
         assert_eq!(
             mgr.get_sandbox("sb-fork").unwrap().state,
@@ -1159,7 +1142,6 @@ mod tests {
         mgr.attach_proxy_registration("sb-sec", reg).unwrap();
         assert!(mgr.proxies().is_registered("sb-sec"));
 
-        // Checkpoint-safe env strips proxy URLs and secret placeholders while keeping user vars.
         let cp_env = {
             let guard = mgr.sandboxes.read().unwrap();
             guard.get("sb-sec").unwrap().checkpoint_safe_env()
@@ -1169,7 +1151,6 @@ mod tests {
         assert!(!cp_env.contains_key("HTTPS_PROXY"));
         assert!(!cp_env.contains_key("OPENAI_API_KEY"));
 
-        // Mode 2 MITM registration injects GIT_SSL_CAINFO and checkpoint_safe_env() strips it.
         mgr.register_managed_sandbox("sb-mitm-cp".into(), String::new(), None, None)
             .unwrap();
         let mitm_spec = mgr
@@ -1210,7 +1191,6 @@ mod tests {
         }
         mgr.proxies().unregister("sb-mitm-cp").await;
 
-        // Unexpected VMM exit synchronously revokes the proxy profile from SandboxRegistry.
         mgr.handle_unexpected_vmm_exit("sb-sec", "vmm exited unexpectedly".into(), String::new());
         assert!(!mgr.proxies().is_registered("sb-sec"));
         mgr.proxies().unregister("sb-sec").await;

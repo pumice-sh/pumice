@@ -1,5 +1,3 @@
-//! Fleet host enrollment and lifecycle commands (`pumice fleet host ...`).
-
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;

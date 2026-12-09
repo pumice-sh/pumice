@@ -93,7 +93,6 @@ pub fn clone_image(
     clone_image_inner(src, dst, overwrite, quota_bytes, false, 0o600)
 }
 
-/// Clone `src` to `dst` using `FICLONE` or sparse fallback, setting explicit destination `mode`.
 pub(crate) fn clone_image_with_mode(
     src: &Path,
     dst: &Path,
@@ -230,10 +229,6 @@ fn clone_image_inner(
     })
 }
 
-/// Attempt `FICLONE` ioctl from `src_fd` into `dst_fd`.
-///
-/// Returns `Ok(true)` if reflinked, `Ok(false)` if the filesystem/kernel does not support
-/// reflinks (`EOPNOTSUPP`, `ENOTTY`, `EXDEV`, `EINVAL`, `ENOSYS`), or `Err` on fatal I/O errors.
 fn try_ficlone(src_fd: RawFd, dst_fd: RawFd) -> Result<bool> {
     // SAFETY: `dst_fd` and `src_fd` are valid open file descriptors; `FICLONE` takes `c_int`
     // source fd as its ioctl argument.
@@ -250,7 +245,6 @@ fn try_ficlone(src_fd: RawFd, dst_fd: RawFd) -> Result<bool> {
     }
 }
 
-/// Sparse-preserving copy using `SEEK_DATA`/`SEEK_HOLE` (with zero-block scan fallback).
 fn sparse_copy_fd(src: &File, dst: &File, logical_len: u64) -> Result<()> {
     dst.set_len(logical_len)
         .map_err(|e| DiskError::io("setting sparse destination length", e))?;
@@ -382,8 +376,6 @@ fn copy_extent(
     Ok(())
 }
 
-/// Copy `[start_off, end_off)` via `pread`/`pwrite`, skipping all-zero 4 KiB blocks so holes
-/// remain unallocated even when `SEEK_DATA` or `copy_file_range` is unavailable.
 fn sparse_scan_copy(src: &File, dst: &File, start_off: u64, end_off: u64) -> Result<()> {
     let mut buf = vec![0u8; SCAN_CHUNK_SIZE];
     let mut pos = start_off;

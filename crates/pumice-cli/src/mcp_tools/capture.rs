@@ -1,5 +1,3 @@
-//! Bounded head+tail stream capture and byte-budgeted response truncation helpers.
-
 use pumice_proto::v1::{WorkspaceDiffEntry, WorkspaceDriftEntry};
 use serde::Serialize;
 
@@ -51,7 +49,6 @@ impl BoundedCapture {
                 self.head.extend_from_slice(bytes);
                 return;
             }
-            // Transition into truncated head+tail mode.
             let mut combined = std::mem::take(&mut self.head);
             combined.extend_from_slice(bytes);
             self.head = combined[..self.head_limit].to_vec();

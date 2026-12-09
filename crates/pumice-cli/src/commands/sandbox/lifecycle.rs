@@ -1,5 +1,3 @@
-//! Sandbox lifecycle, file copy, fork/rollback, and hot network/secret command handlers.
-
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};

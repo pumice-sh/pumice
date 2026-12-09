@@ -604,7 +604,6 @@ mod tests {
         h1.update(&[0xAA_u8; 8192]);
         let sha1 = h1.finalize_hex();
 
-        // Wrong expected SHA-256 fails cleanly without creating cache base.
         store
             .import_cache_base(
                 &key,
@@ -624,12 +623,10 @@ mod tests {
             CACHE_BASE_MODE
         );
 
-        // FailIfExists blocks duplicate import.
         store
             .import_cache_base(&key, &src1, Some(&sha1), OverwritePolicy::FailIfExists)
             .unwrap_err();
 
-        // Overwrite updates base atomically; open_cache_base_readonly reads back rewound contents.
         let src2 = tmp.path().join("src2.img");
         let payload2 = vec![0xBB_u8; 12_288];
         fs::write(&src2, &payload2).unwrap();

@@ -14,9 +14,6 @@ use crate::api::{ApiError, HubState};
 
 const MAX_PROXY_REQ_BYTES: usize = 64 * 1024 * 1024;
 
-/// Validate that `tail` matches the exact subset of `pumiced` routes allowed for a Lease token.
-///
-/// Rejects path traversal segments (`..`) and routes outside the lease's bound sandbox.
 pub(crate) fn validate_lease_proxy_tail(
     method: &Method,
     tail: &str,
@@ -65,8 +62,6 @@ pub(crate) fn validate_lease_proxy_tail(
     }
 }
 
-/// Reject percent-encodings, control characters, or traversal tokens on the raw URI path
-/// before Axum percent-decodes `Path((lease_id, tail))`.
 pub(crate) fn validate_raw_proxy_path(raw_path: &str) -> Result<(), &'static str> {
     if raw_path.is_empty()
         || raw_path
@@ -78,7 +73,6 @@ pub(crate) fn validate_raw_proxy_path(raw_path: &str) -> Result<(), &'static str
     Ok(())
 }
 
-/// Reject control characters, whitespace, or fragment markers in forwarded proxy query strings.
 pub(crate) fn validate_proxy_query(query: Option<&str>) -> Result<(), &'static str> {
     if let Some(q) = query
         && q.bytes()

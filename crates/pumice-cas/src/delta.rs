@@ -353,7 +353,6 @@ impl WorkspaceStore {
             ..SyncStats::default()
         };
 
-        // Pre-validate every path in the plan before touching the filesystem.
         for path in &plan.deletes {
             validate_rel_path_policy(path, &options.limits, options.git_dir_policy)?;
         }
@@ -361,9 +360,6 @@ impl WorkspaceStore {
             validate_rel_path_policy(&write.path, &options.limits, options.git_dir_policy)?;
         }
 
-        // Temporarily ensure existing read-only ancestor/target directories have owner `rwx`
-        // (shallowest-first so parents unlock before children), recording original modes to
-        // restore bottom-up after mutations complete.
         let mut dirs_to_unlock: BTreeSet<RelPath> = BTreeSet::new();
         for path in plan
             .deletes
@@ -393,81 +389,15 @@ impl WorkspaceStore {
 
         let delete_set: BTreeSet<RelPath> = plan.deletes.iter().cloned().collect();
         let mut target_dir_modes: BTreeMap<RelPath, EntryMode> = BTreeMap::new();
+        let apply_res = self.apply_delta_ops(
+            canonical_root,
+            plan,
+            options,
+            host_overrides,
+            &mut target_dir_modes,
+            &mut stats,
+        );
 
-        let apply_res = (|| -> Result<()> {
-            // Phase 1: remove deleted paths deepest-first without following symlinks.
-            for path in &plan.deletes {
-                remove_path_nofollow(canonical_root, path)?;
-                stats.entries_deleted = stats.entries_deleted.saturating_add(1);
-            }
-
-            // Phase 2: clear old entries whose kind changed (e.g. dir -> file or file -> dir)
-            // or symlinks whose target changed. When `host_overrides` is provided (Overwrite
-            // merge-back), also clear drifted host type conflicts without following symlinks.
-            for write in &plan.writes {
-                let effective_prev = host_overrides
-                    .and_then(|host| host.get(&write.path))
-                    .or(write.previous.as_ref());
-                if let Some(prev) = effective_prev {
-                    let kind_changed = prev.kind_name() != write.entry.kind_name();
-                    let symlink_updated = matches!(
-                        (prev, &write.entry),
-                        (FlatEntry::Symlink { .. }, FlatEntry::Symlink { .. })
-                    );
-                    if kind_changed {
-                        match prev {
-                            FlatEntry::Dir { .. } => {
-                                remove_dir_tree_nofollow(canonical_root, &write.path)?;
-                            }
-                            FlatEntry::File { .. } | FlatEntry::Symlink { .. } => {
-                                remove_path_nofollow(canonical_root, &write.path)?;
-                            }
-                        }
-                    } else if symlink_updated {
-                        remove_path_nofollow(canonical_root, &write.path)?;
-                    }
-                }
-            }
-
-            // Phase 3: create directories with writable permissions first; apply exact modes last.
-            for write in &plan.writes {
-                if let FlatEntry::Dir { mode } = write.entry {
-                    let _ = create_dir_chain_no_symlinks(canonical_root, &write.path)?;
-                    target_dir_modes.insert(write.path.clone(), mode);
-                    stats.dirs_updated = stats.dirs_updated.saturating_add(1);
-                }
-            }
-
-            // Phase 4: atomically write regular files with O_NOFOLLOW.
-            for write in &plan.writes {
-                if let FlatEntry::File { digest, mode, .. } = write.entry {
-                    let bytes = self.objects().get_blob(digest)?;
-                    write_file_atomic_nofollow(canonical_root, &write.path, &bytes, mode)?;
-                    stats.files_written = stats.files_written.saturating_add(1);
-                    stats.bytes_written = stats
-                        .bytes_written
-                        .saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
-                }
-            }
-
-            // Phase 5: create/update symlinks last after all files and directories exist.
-            for write in &plan.writes {
-                if let FlatEntry::Symlink { target } = &write.entry {
-                    create_symlink_nofollow(
-                        canonical_root,
-                        &write.path,
-                        target,
-                        options.limits.max_symlink_depth,
-                        options.git_dir_policy,
-                    )?;
-                    stats.symlinks_updated = stats.symlinks_updated.saturating_add(1);
-                }
-            }
-
-            Ok(())
-        })();
-
-        // Phase 6: restore unlocked existing dir modes and apply target dir modes deepest-first.
         let mut final_dir_modes: BTreeMap<RelPath, EntryMode> = BTreeMap::new();
         for (dir_rel, orig_mode) in unlocked_orig_modes {
             let replaced_by_non_dir = plan
@@ -498,6 +428,84 @@ impl WorkspaceStore {
         apply_res?;
         Ok(stats)
     }
+
+    fn apply_delta_ops(
+        &self,
+        canonical_root: &Path,
+        plan: &DeltaPlan,
+        options: &SyncOptions,
+        host_overrides: Option<&BTreeMap<RelPath, FlatEntry>>,
+        target_dir_modes: &mut BTreeMap<RelPath, EntryMode>,
+        stats: &mut SyncStats,
+    ) -> Result<()> {
+        for path in &plan.deletes {
+            remove_path_nofollow(canonical_root, path)?;
+            stats.entries_deleted = stats.entries_deleted.saturating_add(1);
+        }
+
+        for write in &plan.writes {
+            let effective_prev = host_overrides
+                .and_then(|host| host.get(&write.path))
+                .or(write.previous.as_ref());
+            if let Some(prev) = effective_prev {
+                remove_replaced_entry(canonical_root, &write.path, prev, &write.entry)?;
+            }
+        }
+
+        for write in &plan.writes {
+            if let FlatEntry::Dir { mode } = write.entry {
+                let _ = create_dir_chain_no_symlinks(canonical_root, &write.path)?;
+                target_dir_modes.insert(write.path.clone(), mode);
+                stats.dirs_updated = stats.dirs_updated.saturating_add(1);
+            }
+        }
+
+        for write in &plan.writes {
+            if let FlatEntry::File { digest, mode, .. } = write.entry {
+                let bytes = self.objects().get_blob(digest)?;
+                write_file_atomic_nofollow(canonical_root, &write.path, &bytes, mode)?;
+                stats.files_written = stats.files_written.saturating_add(1);
+                stats.bytes_written = stats
+                    .bytes_written
+                    .saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
+            }
+        }
+
+        for write in &plan.writes {
+            if let FlatEntry::Symlink { target } = &write.entry {
+                create_symlink_nofollow(
+                    canonical_root,
+                    &write.path,
+                    target,
+                    options.limits.max_symlink_depth,
+                    options.git_dir_policy,
+                )?;
+                stats.symlinks_updated = stats.symlinks_updated.saturating_add(1);
+            }
+        }
+
+        Ok(())
+    }
+}
+
+fn remove_replaced_entry(
+    canonical_root: &Path,
+    path: &RelPath,
+    prev: &FlatEntry,
+    next: &FlatEntry,
+) -> Result<()> {
+    let kind_changed = prev.kind_name() != next.kind_name();
+    let symlink_updated = matches!(
+        (prev, next),
+        (FlatEntry::Symlink { .. }, FlatEntry::Symlink { .. })
+    );
+    if !kind_changed && !symlink_updated {
+        return Ok(());
+    }
+    if kind_changed && matches!(prev, FlatEntry::Dir { .. }) {
+        return remove_dir_tree_nofollow(canonical_root, path);
+    }
+    remove_path_nofollow(canonical_root, path)
 }
 
 pub(crate) fn sort_deepest_first(paths: &mut [RelPath]) {

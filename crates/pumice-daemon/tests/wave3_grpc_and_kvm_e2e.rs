@@ -3,12 +3,6 @@
     reason = "integration test crate defines top-level #[test] functions"
 )]
 
-//! Wave 3 integration and live `/dev/kvm` E2E tests covering:
-//! - Mode 1 HTTP->HTTPS upgrade and Mode 2 opt-in `CONNECT` MITM with guest CA trust injection
-//! - CoW persistent virtio-blk disk (`pumice-disk`) RPCs, lifecycle guards, persistence,
-//!   snapshot/rollback, and fork
-//! - Interactive PTY (`RunInteractive` bidi stream, `PtyResize`, stdin + EOF, and raw input mode)
-
 use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -309,7 +303,6 @@ async fn grpc_disk_lifecycle_validation_and_rollback_guard() {
     let spawned = DaemonServer::spawn_with_manager(mgr.config(), Arc::clone(&mgr)).unwrap();
     let mut client = SandboxServiceClient::new(connect_channel(&sock_path).await);
 
-    // Capabilities must advertise interactive_pty = true.
     let caps = client
         .get_capabilities(GetCapabilitiesRequest {})
         .await
@@ -319,7 +312,6 @@ async fn grpc_disk_lifecycle_validation_and_rollback_guard() {
         .unwrap();
     assert!(caps.interactive_pty);
 
-    // Validation errors on disk RPCs.
     assert_eq!(
         client
             .create_disk(CreateDiskRequest {
@@ -355,8 +347,6 @@ async fn grpc_disk_lifecycle_validation_and_rollback_guard() {
         Code::NotFound
     );
 
-    // Full 7-RPC lifecycle: Create -> Get -> List -> Snapshot -> Clone (live & snap) -> Rollback ->
-    // Delete.
     let d1 = client
         .create_disk(CreateDiskRequest {
             id: "disk-alpha".into(),
@@ -428,7 +418,6 @@ async fn grpc_disk_lifecycle_validation_and_rollback_guard() {
         .unwrap();
     assert_eq!(rolled.id, "disk-alpha");
 
-    // Seed a forked sandbox with an attached disk lease and verify RollbackSandbox is rejected.
     let (snap_p, mem_p) = mgr
         .checkpoints()
         .prepare_checkpoint_paths("cp-disk-test")
@@ -464,7 +453,6 @@ async fn grpc_disk_lifecycle_validation_and_rollback_guard() {
         })
         .unwrap();
 
-    // ForkSandbox requesting a disk from a checkpoint without a data drive must fail cleanly.
     let fork_err = client
         .fork_sandbox(ForkSandboxRequest {
             checkpoint_id: "cp-disk-test".into(),
@@ -543,7 +531,6 @@ async fn grpc_run_interactive_validation_pty_env_and_disconnect_abort() {
                         if let Some(tx) = start_tx.take() {
                             let _ = tx.send(start);
                         }
-                        // Echo initial stdout so client sees stream active.
                         let out = Frame::new(
                             MsgType::ExecStdout,
                             FLAG_NONE,
@@ -631,7 +618,6 @@ async fn grpc_run_interactive_validation_pty_env_and_disconnect_abort() {
     mgr.register_managed_sandbox("sb-pty-mock".into(), String::new(), None, Some(console))
         .unwrap();
 
-    // 1. Reject empty RunInteractive stream and non-`start` first frame.
     let err_empty = client
         .run_interactive(tokio_stream::empty::<RunInteractiveRequest>())
         .await
@@ -646,8 +632,6 @@ async fn grpc_run_interactive_validation_pty_env_and_disconnect_abort() {
         .unwrap_err();
     assert_eq!(err_non_start.code(), Code::InvalidArgument);
 
-    // 2. Valid PTY RunInteractive stream: start -> resize -> stdin -> drop client stream ->
-    //    ExecCancel.
     let (tx, rx) = mpsc::channel::<RunInteractiveRequest>(16);
     tx.send(RunInteractiveRequest {
         input: Some(run_interactive_request::Input::Start(RunCommandRequest {
@@ -712,7 +696,6 @@ async fn grpc_run_interactive_validation_pty_env_and_disconnect_abort() {
     assert_eq!(stdin_seen.data, b"hello\n");
     assert!(!stdin_seen.eof);
 
-    // Client disconnects -> daemon cancels active exec and returns sandbox to Ready.
     drop(out_stream);
     drop(tx);
     let cancelled_req = tokio::time::timeout(Duration::from_secs(3), got_cancel_rx)
@@ -784,7 +767,6 @@ async fn live_kvm_e2e_tls_mode1_and_mode2_mitm() {
     let mut secret_file = NamedTempFile::new().unwrap();
     writeln!(secret_file, "{real_secret}").unwrap();
 
-    // 1. Mode 1: Plain HTTP on port 80 -> upgraded to HTTPS on `upstream_port` by host proxy.
     let sb_mode1 = client
         .create_sandbox(CreateSandboxRequest {
             name: "tls-mode1".into(),
@@ -846,7 +828,6 @@ async fn live_kvm_e2e_tls_mode1_and_mode2_mitm() {
         .await
         .unwrap();
 
-    // 2. Mode 2: Opt-in CONNECT MITM with guest CA trust PEM copied & CA env vars injected.
     let custom_ca_path = "/etc/pumice/custom-mitm-ca.pem";
     let sb_mode2 = client
         .create_sandbox(CreateSandboxRequest {
@@ -926,7 +907,6 @@ async fn live_kvm_e2e_tls_mode1_and_mode2_mitm() {
         "upstream never received MITM HTTPS git request: {upstream_logs}"
     );
 
-    // Checkpoint must strip both proxy/secret vars and MITM CA bundle env vars.
     let cp = client
         .create_checkpoint(CreateCheckpointRequest {
             sandbox_id: sb_mode2.id.clone(),
@@ -949,8 +929,6 @@ async fn live_kvm_e2e_tls_mode1_and_mode2_mitm() {
         );
     }
 
-    // Fork from cp-mitm with default mitm_ca_guest_path and verify CA copy + env injection + MITM
-    // work on fork too.
     let sb_fork_mitm = client
         .fork_sandbox(ForkSandboxRequest {
             checkpoint_id: cp.id.clone(),
@@ -1062,7 +1040,6 @@ async fn live_kvm_e2e_cow_persistent_disk() {
         .await
         .unwrap();
 
-    // 1. Cold-boot sandbox 1 with /dev/vda mounted at /data and write a persisted file.
     let sb1 = client
         .create_sandbox(CreateSandboxRequest {
             name: "disk-sb1".into(),
@@ -1085,7 +1062,6 @@ async fn live_kvm_e2e_cow_persistent_disk() {
     assert_eq!(dinfo.device_path, "/dev/vda");
     assert!(!dinfo.read_only);
 
-    // Concurrent RW attachment or delete while attached must fail with FailedPrecondition.
     assert_eq!(
         client
             .delete_disk(DeleteDiskRequest {
@@ -1115,8 +1091,6 @@ async fn live_kvm_e2e_cow_persistent_disk() {
     assert_eq!(code1, 0, "out={out1} err={err1}");
     assert_eq!(out1.trim(), "persisted-wave3-v1");
 
-    // Checkpoint while disk is attached, confirm standby pool does NOT preload disk checkpoints,
-    // then verify RollbackSandbox is rejected on forked disk sandbox.
     let cp_disk = client
         .create_checkpoint(CreateCheckpointRequest {
             sandbox_id: sb1.id.clone(),
@@ -1137,7 +1111,6 @@ async fn live_kvm_e2e_cow_persistent_disk() {
         "disk-backed checkpoint must not be preloaded in standby pool without drive_overrides"
     );
 
-    // Remove sandbox 1 (sync + umount /data, kill VMM, release lease).
     client
         .remove_sandbox(RemoveSandboxRequest {
             sandbox_id: sb1.id,
@@ -1146,8 +1119,6 @@ async fn live_kvm_e2e_cow_persistent_disk() {
         .await
         .unwrap();
 
-    // 2. Snapshot disk -> re-attach & mutate -> remove -> rollback disk -> re-attach RO & verify
-    //    restored.
     client
         .snapshot_disk(SnapshotDiskRequest {
             disk_id: "persist-1".into(),
@@ -1205,7 +1176,6 @@ async fn live_kvm_e2e_cow_persistent_disk() {
         .await
         .unwrap();
 
-    // Fork from cp-with-disk using a cloned disk, and confirm RollbackSandbox is rejected.
     client
         .clone_disk(CloneDiskRequest {
             source_disk_id: "persist-1".into(),
@@ -1259,7 +1229,6 @@ async fn live_kvm_e2e_cow_persistent_disk() {
         .await
         .unwrap();
 
-    // 3. Re-attach rolled-back disk read-only at custom mount path.
     let sb3 = client
         .create_sandbox(CreateSandboxRequest {
             name: "disk-sb3-ro".into(),
@@ -1366,8 +1335,6 @@ async fn live_kvm_e2e_interactive_pty() {
         .sandbox
         .unwrap();
 
-    // 1. Interactive shell over PTY: verify TTY, TERM, initial size, PtyResize(132, 43), stty size,
-    //    and clean exit.
     let (tx, rx) = mpsc::channel::<RunInteractiveRequest>(32);
     tx.send(RunInteractiveRequest {
         input: Some(run_interactive_request::Input::Start(RunCommandRequest {
@@ -1417,7 +1384,6 @@ async fn live_kvm_e2e_interactive_pty() {
     assert!(out1.contains("TERM=xterm-256color"), "out1={out1}");
     assert!(out1.contains("24 80"), "out1={out1}");
 
-    // Resize PTY to 132x43, wait briefly for Port 0 ioctl(TIOCSWINSZ) to apply, then run stty size.
     tx.send(RunInteractiveRequest {
         input: Some(run_interactive_request::Input::Resize(PtyResizeRequest {
             cols: 132,
@@ -1460,8 +1426,6 @@ async fn live_kvm_e2e_interactive_pty() {
     assert_eq!(exit_code, Some(0), "out2={out2}");
     assert!(out2.contains("43 132"), "expected 43 132 in out2={out2}");
 
-    // 2. Raw PTY mode test: control bytes (0x03 Ctrl-C, 0x04 Ctrl-D) pass through verbatim when
-    //    stty raw -echo is active.
     let (tx_raw, rx_raw) = mpsc::channel::<RunInteractiveRequest>(16);
     tx_raw
         .send(RunInteractiveRequest {
@@ -1505,7 +1469,6 @@ async fn live_kvm_e2e_interactive_pty() {
         }
     }
 
-    // Send 5 raw bytes containing Ctrl-C (0x03) and Ctrl-D (0x04) without newline.
     tx_raw
         .send(RunInteractiveRequest {
             input: Some(run_interactive_request::Input::Stdin(
@@ -1531,13 +1494,11 @@ async fn live_kvm_e2e_interactive_pty() {
         }
     }
     assert_eq!(raw_exit, Some(0), "raw_buf={raw_buf}");
-    // Hex for "a\x03b\x04c" is 61 03 62 04 63
     assert!(
         raw_buf.contains("6103620463:DONE"),
         "expected hex 6103620463:DONE in raw_buf={raw_buf}"
     );
 
-    // 3. RollbackSandbox cleanly aborts an active RunInteractive session and advances epoch.
     let cp_pty = client
         .create_checkpoint(CreateCheckpointRequest {
             sandbox_id: sb.id.clone(),
@@ -1606,7 +1567,6 @@ async fn live_kvm_e2e_interactive_pty() {
         .into_inner();
     assert!(rb_resp.epoch_id > sb_fork.epoch_id);
 
-    // Active RunInteractive stream must terminate with Aborted.
     let mut saw_aborted = false;
     while let Some(item) = tokio::time::timeout(Duration::from_secs(5), rb_events.next())
         .await
@@ -1623,7 +1583,6 @@ async fn live_kvm_e2e_interactive_pty() {
         "RunInteractive should receive Aborted on RollbackSandbox"
     );
 
-    // Subsequent RunInteractive at the new epoch works cleanly.
     let (tx_after, rx_after) = mpsc::channel::<RunInteractiveRequest>(8);
     tx_after
         .send(RunInteractiveRequest {
@@ -1833,8 +1792,6 @@ async fn grpc_named_pty_session_validation_detach_reattach_and_close() {
     )
     .unwrap();
 
-    // 1. Validation checks: unsafe session_id, overly long session_id, detach without session,
-    //    RunCommand with session_id, attach missing session.
     for bad_id in ["../evil", "bad space", "a/b", &"x".repeat(65)] {
         let err = client
             .run_interactive(tokio_stream::once(RunInteractiveRequest {
@@ -1904,7 +1861,6 @@ async fn grpc_named_pty_session_validation_detach_reattach_and_close() {
         .unwrap_err();
     assert_eq!(err_missing.code(), Code::NotFound);
 
-    // 2. Start named persistent session, read BEFORE_DETACH, then drop stream to detach.
     let (tx1, rx1) = mpsc::channel::<RunInteractiveRequest>(8);
     tx1.send(RunInteractiveRequest {
         input: Some(run_interactive_request::Input::Start(RunCommandRequest {
@@ -1938,7 +1894,6 @@ async fn grpc_named_pty_session_validation_detach_reattach_and_close() {
     drop(ev1);
     drop(tx1);
 
-    // Wait briefly until session settles into Detached and sandbox returns to Ready.
     let mut detached_ok = false;
     for _ in 0..40 {
         let sess = client
@@ -1970,7 +1925,6 @@ async fn grpc_named_pty_session_validation_detach_reattach_and_close() {
         SandboxState::Ready as i32
     );
 
-    // 3. Reattach with replay_bytes and verify scrollback replay + live echo + close_pty_session.
     let (tx2, rx2) = mpsc::channel::<RunInteractiveRequest>(8);
     tx2.send(RunInteractiveRequest {
         input: Some(run_interactive_request::Input::Start(RunCommandRequest {
@@ -1980,7 +1934,7 @@ async fn grpc_named_pty_session_validation_detach_reattach_and_close() {
                 enabled: true,
                 session_id: "dev".into(),
                 detach_on_disconnect: true,
-                replay_bytes: 6, // "ETACH\n"
+                replay_bytes: 6,
                 ..Default::default()
             }),
             ..Default::default()
@@ -2011,8 +1965,6 @@ async fn grpc_named_pty_session_validation_detach_reattach_and_close() {
         Some(run_command_event::Event::Stdout(b)) if b == b"LIVE_OK\n"
     ));
 
-    // 3b. Concurrent viewer handoff: keep ev2 open while ev3 attaches to "dev".
-    // ev2 must receive Status::aborted, ev3 receives replay + live echo, and sandbox stays Running.
     let (tx3, rx3) = mpsc::channel::<RunInteractiveRequest>(8);
     tx3.send(RunInteractiveRequest {
         input: Some(run_interactive_request::Input::Start(RunCommandRequest {
@@ -2021,10 +1973,10 @@ async fn grpc_named_pty_session_validation_detach_reattach_and_close() {
             pty: Some(PtyConfig {
                 enabled: true,
                 cols: 132,
-                rows: 0, // single-axis resize preserves rows=24
+                rows: 0,
                 session_id: "dev".into(),
                 detach_on_disconnect: true,
-                replay_bytes: 8, // "LIVE_OK\n"
+                replay_bytes: 8,
                 ..Default::default()
             }),
             ..Default::default()
@@ -2135,8 +2087,6 @@ async fn grpc_named_pty_session_validation_detach_reattach_and_close() {
     drop(ev3);
     drop(tx3);
 
-    // 4. Non-detachable named session: error disconnect cleans up guest session instead of leaking
-    //    it in Detached state.
     let (tx_nd, rx_nd) = mpsc::channel::<RunInteractiveRequest>(8);
     tx_nd
         .send(RunInteractiveRequest {
@@ -2246,7 +2196,6 @@ async fn live_kvm_e2e_named_persistent_pty_session() {
         .sandbox
         .unwrap();
 
-    // 1. Spawn named `/bin/sh` session (`session_id="dev"`, `detach_on_disconnect=true`).
     let (tx1, rx1) = mpsc::channel::<RunInteractiveRequest>(16);
     tx1.send(RunInteractiveRequest {
         input: Some(run_interactive_request::Input::Start(RunCommandRequest {
@@ -2293,8 +2242,6 @@ async fn live_kvm_e2e_named_persistent_pty_session() {
         }
     }
 
-    // 2. Disconnect gRPC client -> verify ListPtySessions shows session alive (Detached) and
-    //    sandbox returns to Ready so RunCommand still works.
     drop(events1);
     drop(tx1);
 
@@ -2331,7 +2278,6 @@ async fn live_kvm_e2e_named_persistent_pty_session() {
     assert_eq!(ready_code, 0);
     assert!(ready_out.contains("STILL_READY"), "ready_out={ready_out}");
 
-    // 3. Reattach -> verify BEFORE_DETACH scrollback replay, persisted MY_VAR, resize, exit 0.
     let (tx2, rx2) = mpsc::channel::<RunInteractiveRequest>(16);
     tx2.send(RunInteractiveRequest {
         input: Some(run_interactive_request::Input::Start(RunCommandRequest {
@@ -2409,7 +2355,6 @@ async fn live_kvm_e2e_named_persistent_pty_session() {
     drop(events2);
     drop(tx2);
 
-    // 3b. Scrollback ring wrap-around (> 256 KiB) + bounded replay_bytes on reattach.
     let (tx_wrap, rx_wrap) = mpsc::channel::<RunInteractiveRequest>(8);
     tx_wrap
         .send(RunInteractiveRequest {
@@ -2525,7 +2470,6 @@ async fn live_kvm_e2e_named_persistent_pty_session() {
         .await
         .unwrap();
 
-    // 4. ClosePtySession cleanup removes the exited session.
     let close_resp = client
         .close_pty_session(ClosePtySessionRequest {
             sandbox_id: sb.id.clone(),
@@ -2548,7 +2492,6 @@ async fn live_kvm_e2e_named_persistent_pty_session() {
             .is_empty()
     );
 
-    // 5. RollbackSandbox forcibly terminates/drops detached persistent PTY sessions.
     let cp = client
         .create_checkpoint(CreateCheckpointRequest {
             sandbox_id: sb.id.clone(),

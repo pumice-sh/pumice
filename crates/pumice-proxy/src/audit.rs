@@ -1,8 +1,3 @@
-//! Structured audit events and atomic telemetry counters for `pumice-proxy`.
-//!
-//! Audit events record ONLY metadata (sandbox ID, HTTP method, destination host/port, decision,
-//! secret *names*, status code) and NEVER credential values or raw headers.
-
 use std::collections::VecDeque;
 use std::net::IpAddr;
 use std::sync::Mutex;
@@ -319,7 +314,6 @@ impl AuditSink for MemoryAuditSink {
     }
 }
 
-/// Lock-free atomic metrics counters maintained by a proxy server.
 #[derive(Debug, Default)]
 pub(crate) struct ProxyMetrics {
     pub(crate) requests_total: AtomicU64,
@@ -339,7 +333,6 @@ pub(crate) struct ProxyMetrics {
 }
 
 impl ProxyMetrics {
-    /// Capture an immutable point-in-time [`MetricsSnapshot`].
     #[must_use]
     pub(crate) fn snapshot(&self) -> MetricsSnapshot {
         MetricsSnapshot {

@@ -3,8 +3,6 @@
     reason = "integration test crate defines top-level #[tokio::test] functions"
 )]
 
-//! End-to-end tests for `GET /v1/node/status` and `AuthPrincipal::Lease` scoped bearer tokens.
-
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::sync::Arc;
@@ -138,7 +136,6 @@ async fn node_status_reports_telemetry_labels_warm_c0_and_cache_keys_and_enforce
     );
     let mgr = SandboxManager::new(cfg).unwrap();
 
-    // Seed a warm C0 checkpoint carrying the WarmSpec label.
     let (snap, mem) = mgr
         .checkpoints()
         .prepare_checkpoint_paths("cp-warm-1")
@@ -177,7 +174,6 @@ async fn node_status_reports_telemetry_labels_warm_c0_and_cache_keys_and_enforce
         })
         .unwrap();
 
-    // Seed a CacheBase directly in DiskStore without requiring mkfs.ext4.
     let disk_id = DiskId::try_new("seed-disk").unwrap();
     let disk_path = mgr.disks().store().disk_path(&disk_id);
     fs::write(&disk_path, vec![0_u8; 4096]).unwrap();
@@ -210,7 +206,6 @@ async fn node_status_reports_telemetry_labels_warm_c0_and_cache_keys_and_enforce
     );
     assert_eq!(node["cache_keys"], json!(["rust-main-x86_64"]));
 
-    // Agent token must be rejected (403) on /v1/node/status.
     let (ag_status, ag_body) = send_router_json(
         &app,
         Method::POST,
@@ -225,7 +220,6 @@ async fn node_status_reports_telemetry_labels_warm_c0_and_cache_keys_and_enforce
         send_router_json(&app, Method::GET, "/v1/node/status", Some(ag_token), None).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 
-    // Lease token must be rejected (403) on /v1/node/status.
     let (ls_status, ls_body) = mint_lease(
         &app,
         json!({
@@ -250,7 +244,6 @@ async fn lease_token_lifecycle_validation_redaction_revoke_and_ttl_expiry() {
     let mgr = SandboxManager::new(cfg).unwrap();
     let app = HttpGatewayServer::router(Arc::clone(&mgr), Some(OP_TOKEN.to_owned()));
 
-    // Invalid mint requests -> 400 Bad Request.
     for bad in [
         json!({ "lease_id": "", "sandbox_id": "sb-1", "ttl_secs": 60 }),
         json!({ "lease_id": "l-1", "sandbox_id": "../escape", "ttl_secs": 60 }),
@@ -262,7 +255,6 @@ async fn lease_token_lifecycle_validation_redaction_revoke_and_ttl_expiry() {
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 
-    // Mint valid lease token -> 201 Created, prefix `pm_ls_`.
     let (status, minted) = mint_lease(
         &app,
         json!({
@@ -282,7 +274,6 @@ async fn lease_token_lifecycle_validation_redaction_revoke_and_ttl_expiry() {
     let raw_token = minted["token"].as_str().unwrap().to_owned();
     assert!(raw_token.starts_with("pm_ls_"));
 
-    // List endpoint omits plaintext secret.
     let (status, listed) =
         send_router_json(&app, Method::GET, "/v1/lease-tokens", Some(OP_TOKEN), None).await;
     assert_eq!(status, StatusCode::OK);
@@ -291,7 +282,6 @@ async fn lease_token_lifecycle_validation_redaction_revoke_and_ttl_expiry() {
     assert_eq!(tokens[0]["token_id"], token_id);
     assert!(tokens[0].get("token").is_none());
 
-    // Revoke invalidates token immediately.
     let (status, deleted) = send_router_json(
         &app,
         Method::DELETE,
@@ -323,7 +313,6 @@ async fn lease_token_lifecycle_validation_redaction_revoke_and_ttl_expiry() {
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
-    // Real TCP server bind + 1-second TTL expiry check.
     let server = HttpGatewayServer::bind_with_options(
         "127.0.0.1:0".parse().unwrap(),
         Arc::clone(&mgr),
@@ -390,7 +379,6 @@ async fn lease_token_permission_matrix_and_cas_mcp_isolation() {
     let cfg = make_test_config(&tmp, &[]);
     let mgr = SandboxManager::new(cfg).unwrap();
 
-    // Seed two isolated CAS branches: `pr/allowed` (2 commits) and `other/secret` (1 commit).
     let store = mgr.workspaces().store().clone();
     let allowed_branch = BranchName::parse("pr/allowed").unwrap();
     let secret_branch = BranchName::parse("other/secret").unwrap();
@@ -445,7 +433,6 @@ async fn lease_token_permission_matrix_and_cas_mcp_isolation() {
 
     let app = HttpGatewayServer::router(Arc::clone(&mgr), Some(OP_TOKEN.to_owned()));
 
-    // Full-capability lease token confined to `sb-bound` + `pr/allowed`.
     let (status, full_minted) = mint_lease(
         &app,
         json!({
@@ -463,7 +450,6 @@ async fn lease_token_permission_matrix_and_cas_mcp_isolation() {
     assert_eq!(status, StatusCode::CREATED);
     let full_tok = full_minted["token"].as_str().unwrap();
 
-    // Positive: authorized sandbox GET passes auth middleware and hits NotFound handler (not 403).
     let (status, _) = send_router_json(
         &app,
         Method::GET,
@@ -474,7 +460,6 @@ async fn lease_token_permission_matrix_and_cas_mcp_isolation() {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
-    // Positive CAS sync on bound branch (`pr/allowed`).
     let upload_bytes = b"uploaded-in-lease".to_vec();
     let upload_digest = sha256_hex(&upload_bytes);
     let (status, missing) = send_router_json(
@@ -547,7 +532,6 @@ async fn lease_token_permission_matrix_and_cas_mcp_isolation() {
     .await;
     assert_eq!(status, StatusCode::OK, "delta_anc={delta_anc}");
 
-    // Positive MCP initialize when allow_mcp=true.
     let (status, mcp_init) = send_router_json(
         &app,
         Method::POST,
@@ -564,7 +548,6 @@ async fn lease_token_permission_matrix_and_cas_mcp_isolation() {
     assert_eq!(status, StatusCode::OK);
     assert!(mcp_init["result"]["serverInfo"]["name"].is_string());
 
-    // Negative: cross-branch / foreign blob / foreign ancestor / operator routes -> 403.
     let (status, _, _) = send_router(
         &app,
         Method::GET,
@@ -606,7 +589,6 @@ async fn lease_token_permission_matrix_and_cas_mcp_isolation() {
         assert_eq!(status, StatusCode::FORBIDDEN);
     }
 
-    // Wrong sandbox_id across all bound routes -> 403.
     for (method, path, payload) in [
         (Method::GET, "/v1/sandboxes/sb-other", None),
         (
@@ -635,7 +617,6 @@ async fn lease_token_permission_matrix_and_cas_mcp_isolation() {
         assert_eq!(status, StatusCode::FORBIDDEN, "path={path}");
     }
 
-    // Operator routes all -> 403 for Lease token.
     for (method, path) in [
         (Method::GET, "/v1/node/status"),
         (Method::GET, "/v1/capabilities"),
@@ -652,7 +633,6 @@ async fn lease_token_permission_matrix_and_cas_mcp_isolation() {
         assert_eq!(status, StatusCode::FORBIDDEN, "op route={path}");
     }
 
-    // MCP fork, checkpoint, and cross-branch workspace_diff -> JSON-RPC -32003.
     for (id, name, args) in [
         (2, "sandbox_fork", json!({ "checkpoint_id": "cp-1" })),
         (3, "sandbox_checkpoint", json!({ "name": "cp-illegal" })),
@@ -679,7 +659,6 @@ async fn lease_token_permission_matrix_and_cas_mcp_isolation() {
         assert_eq!(mcp_err["error"]["code"], -32003, "tool={name}: {mcp_err}");
     }
 
-    // Capability bits `false`: deny exec, rollback, cas_sync, mcp individually.
     let (_, no_cap_minted) = mint_lease(
         &app,
         json!({
@@ -743,7 +722,6 @@ async fn lease_token_permission_matrix_and_cas_mcp_isolation() {
         assert_eq!(status, StatusCode::FORBIDDEN, "ro path={path}");
     }
 
-    // MCP capability bit checks when allow_mcp=true but exec/rollback/cas_sync are false.
     let (_, mcp_only_minted) = mint_lease(
         &app,
         json!({

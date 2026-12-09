@@ -256,7 +256,6 @@ impl WorkspaceStore {
                 let rev = base_rev.as_deref().unwrap_or("HEAD");
                 validate_git_revision(rev)?;
 
-                // Refuse to overwrite an existing Git branch.
                 let ref_name = format!("refs/heads/{branch_name}");
                 if git_ref_exists(&status.repo_root, &ref_name)? {
                     return Err(CasError::BranchExists(branch_name.as_str().to_owned()));
@@ -307,7 +306,6 @@ impl WorkspaceStore {
                 run_git(&wt_dir, &["add", "-A", "--", "."])?;
                 let wt_status = run_git(&wt_dir, &["status", "--porcelain=v1"])?;
                 if wt_status.trim().is_empty() {
-                    // Guard drops and cleanly removes worktree + unreferenced branch.
                     return Ok(GitMergeResult {
                         repo_root: status.repo_root,
                         branch: None,

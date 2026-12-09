@@ -3,9 +3,6 @@
     reason = "integration test crate defines top-level #[tokio::test] functions"
 )]
 
-//! End-to-end tests for declarative `WarmSpec` prewarming (`POST /v1/fleet/warm`),
-//! `0o444` `CacheKey` refresh, lease `warm_spec` auto-hashing, failure safety, and OIDC RBAC.
-
 use std::collections::{BTreeSet, HashMap};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -512,7 +509,6 @@ async fn warm_fanout_cache_refresh_failure_safety_and_oidc_rbac() {
     };
     let expected_hash = spec.compute_hash().unwrap();
 
-    // 1. Multi-host warm + initial CacheKey promotion.
     let warm_req = json!({
         "spec": spec,
         "labels": { "tier": "untrusted-pr" },
@@ -545,7 +541,6 @@ async fn warm_fanout_cache_refresh_failure_safety_and_oidc_rbac() {
     assert!(host_a.cache_keys.lock().unwrap().contains("cargo-main"));
     assert!(host_b.cache_keys.lock().unwrap().contains("cargo-main"));
 
-    // 2. Idempotent repeat skips both C0 and CacheKey.
     let (st, res2) = http_json(
         hub_addr,
         "POST",
@@ -559,7 +554,6 @@ async fn warm_fanout_cache_refresh_failure_safety_and_oidc_rbac() {
     assert_eq!(res2["skipped_hosts"], 2);
     assert_eq!(host_a.promote_calls.load(Ordering::Relaxed), 1);
 
-    // 3. Lease with declarative `warm_spec` hits warm C0 `fork_sandbox`!
     let (st, ls_resp) = http_json(
         hub_addr,
         "POST",
@@ -624,7 +618,6 @@ async fn warm_fanout_cache_refresh_failure_safety_and_oidc_rbac() {
     .await;
     assert_eq!(rel_st, 200);
 
-    // 4. Failing cache refresh preserves existing `0o444` cache base and leaks no disks/sandboxes.
     let (st, fail_cache_resp) = http_json(
         hub_addr,
         "POST",
@@ -656,7 +649,6 @@ async fn warm_fanout_cache_refresh_failure_safety_and_oidc_rbac() {
     assert!(host_a.disks.lock().unwrap().is_empty());
     assert!(host_a.sandboxes.lock().unwrap().is_empty());
 
-    // 5. OIDC RBAC: RO pull_request forbidden, RW push on main allowed with force_refresh.
     let (st, _) = http_json(
         hub_addr,
         "POST",

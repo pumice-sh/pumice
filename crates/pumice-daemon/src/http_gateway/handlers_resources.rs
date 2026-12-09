@@ -1,5 +1,3 @@
-//! Persistent disk and CAS workspace HTTP handlers.
-
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use pumice_disk::{CacheBaseInfo, CacheKey, DiskError};

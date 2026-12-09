@@ -56,10 +56,8 @@ pub const DEFAULT_MCP_TIMEOUT_MS: u64 = 60_000;
 /// Maximum permitted command timeout in milliseconds (600 seconds).
 pub const MAX_MCP_TIMEOUT_MS: u64 = 600_000;
 
-/// Hard maximum output capture limit in agent profile (4 MiB).
 pub(super) const HARD_MAX_AGENT_EXEC_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 
-/// Hard maximum read limit for `sandbox_read_file` in agent profile (16 MiB).
 pub(super) const HARD_MAX_AGENT_READ_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Canonical 7-tool policy-safe surface exposed by `--profile agent` and remote `POST /mcp`.
@@ -388,7 +386,6 @@ pub(super) async fn run_tool_sandbox_run(
     let mut stderr_cap = BoundedCapture::new(max_output_bytes);
     let mut final_exit: Option<CommandExit> = None;
 
-    // Client-side deadline guarantees timeout propagation even if the remote stream stalls.
     let deadline = tokio::time::sleep(Duration::from_millis(timeout_ms));
     tokio::pin!(deadline);
 
@@ -396,7 +393,6 @@ pub(super) async fn run_tool_sandbox_run(
         tokio::select! {
             biased;
             _ = &mut cancel_rx => {
-                // Dropping `stream` cancels the HTTP/2 gRPC stream so `pumiced` sends ExecCancel.
                 drop(stream);
                 final_exit = Some(CommandExit {
                     exit_code: 130,

@@ -1,5 +1,3 @@
-//! Core OpenAPI 3.1.0 component schemas (errors, capabilities, sandboxes, checkpoints, PTY).
-
 use serde_json::{Map, Value, json};
 
 use super::openapi::{

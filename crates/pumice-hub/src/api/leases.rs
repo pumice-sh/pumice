@@ -1,5 +1,3 @@
-//! Compute lease allocation, host placement, compensation, and release (`/v1/fleet/leases`).
-
 use std::collections::BTreeMap;
 
 use axum::Extension;

@@ -1,5 +1,3 @@
-//! Saved `pumice-hub` profile management commands (`pumice fleet profile ...`).
-
 use std::path::PathBuf;
 use std::process::ExitCode;
 

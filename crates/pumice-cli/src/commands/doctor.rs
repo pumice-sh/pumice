@@ -19,10 +19,8 @@ use crate::output::{CapabilitiesView, print_json};
 /// Required alignment for `virtio-pmem` RO rootfs image (2 MiB).
 pub const PMEM_ALIGNMENT_BYTES: u64 = 2 * 1024 * 1024;
 
-/// Recommended minimum `RLIMIT_NOFILE`.
 const MIN_NOFILE_RECOMMENDED: u64 = 4096;
 
-/// Recommended minimum `vm.max_map_count`.
 const MIN_MAX_MAP_COUNT: u64 = 65_530;
 
 /// Linux `KVM_CREATE_VM` ioctl number (`_IO(0xAE, 0x01)`).
@@ -362,7 +360,6 @@ pub(crate) fn check_assets(assets_dir: &Path) -> Vec<CheckResult> {
         });
     }
 
-    // Verify vmlinux
     let vmlinux_entry = manifest.assets.as_ref().and_then(|a| a.vmlinux.as_ref());
     let vmlinux_name = vmlinux_entry
         .and_then(|e| e.filename.as_deref())
@@ -380,7 +377,6 @@ pub(crate) fn check_assets(assets_dir: &Path) -> Vec<CheckResult> {
         false,
     ));
 
-    // Verify rootfs.ext4 (including strict 2 MiB alignment)
     let rootfs_entry = manifest.assets.as_ref().and_then(|a| a.rootfs.as_ref());
     let rootfs_name = rootfs_entry
         .and_then(|e| e.filename.as_deref())
@@ -398,7 +394,6 @@ pub(crate) fn check_assets(assets_dir: &Path) -> Vec<CheckResult> {
         true,
     ));
 
-    // Verify kernel_config if present in manifest
     let cfg_entry = manifest
         .assets
         .as_ref()

@@ -1,5 +1,3 @@
-//! Per-sandbox policy and secret vault profiles with dynamic host-side registration.
-
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, RwLock};

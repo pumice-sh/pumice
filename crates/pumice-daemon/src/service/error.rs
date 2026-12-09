@@ -1,5 +1,3 @@
-//! Mapping from domain [`SandboxError`] values to gRPC [`tonic::Status`] codes.
-
 use tonic::Status;
 
 use crate::baseline::CheckpointError;

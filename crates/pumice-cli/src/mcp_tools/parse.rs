@@ -1,5 +1,3 @@
-//! JSON argument extraction and configuration request validation for MCP tools.
-
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 

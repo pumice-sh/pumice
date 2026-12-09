@@ -22,7 +22,6 @@ async fn snapshot_fork_diff_delta_and_drift_checked_merge_back_roundtrip() {
 
     let mgr = WorkspaceCasManager::open(&store_dir).unwrap();
 
-    // 1. Snapshot host directory into branch `main`.
     let snap = mgr
         .snapshot_workspace(SnapshotWorkspaceRequest {
             host_path: host_dir.to_string_lossy().into_owned(),
@@ -35,7 +34,6 @@ async fn snapshot_fork_diff_delta_and_drift_checked_merge_back_roundtrip() {
     assert_eq!(snap.branch, "main");
     assert_eq!(snap.file_count, 2);
 
-    // 2. Zero-copy fork `main` -> `agent/edit-1`.
     let forked = mgr
         .fork_branch(ForkWorkspaceBranchRequest {
             source_branch: "main".to_string(),
@@ -45,7 +43,6 @@ async fn snapshot_fork_diff_delta_and_drift_checked_merge_back_roundtrip() {
         .unwrap();
     assert_eq!(forked.branch.unwrap().name, "agent/edit-1");
 
-    // 3. Initial push to sandbox is full sync.
     let push1 = mgr
         .prepare_push_to_sandbox("sb-1", "agent/edit-1", "/workspace", false, None)
         .await
@@ -54,7 +51,6 @@ async fn snapshot_fork_diff_delta_and_drift_checked_merge_back_roundtrip() {
     assert_eq!(push1.written_entries, 2);
     mgr.record_push_complete("sb-1", &push1).unwrap();
 
-    // 4. Simulate sandbox editing `hello.txt` and adding `new.txt` -> pull tar back into CAS.
     let mut tar_buf = Vec::new();
     {
         let gz = flate2::write::GzEncoder::new(&mut tar_buf, flate2::Compression::default());
@@ -89,7 +85,6 @@ async fn snapshot_fork_diff_delta_and_drift_checked_merge_back_roundtrip() {
     assert_eq!(diff_stats.added, 1);
     assert_eq!(diff_stats.modified, 1);
 
-    // 5. Diff with unified patch between `main` and `agent/edit-1`.
     let diff = mgr
         .diff_workspace(DiffWorkspaceRequest {
             base_ref: "main".to_string(),
@@ -102,18 +97,15 @@ async fn snapshot_fork_diff_delta_and_drift_checked_merge_back_roundtrip() {
     assert!(diff.unified_patch.contains("-hello v1"));
     assert!(diff.unified_patch.contains("+hello v2 from sandbox"));
 
-    // 6. Push `main` back to `sb-1` -> MUST be incremental delta with delete of `new.txt`!
     let push2 = mgr
         .prepare_push_to_sandbox("sb-1", "main", "/workspace", false, None)
         .await
         .unwrap();
     assert!(push2.incremental);
-    assert_eq!(push2.unchanged_entries, 1); // keep.txt skipped!
+    assert_eq!(push2.unchanged_entries, 1);
     assert_eq!(push2.deletes.len(), 1);
     assert_eq!(push2.deletes[0].as_str(), "new.txt");
 
-    // 7. Introduce conflicting host drift on `hello.txt` -> dry-run reports conflict and
-    //    merge-back refuses under default FailOnConflict.
     fs::write(host_dir.join("hello.txt"), "host conflicting edit\n").unwrap();
     let dry = mgr
         .merge_back(MergeBackWorkspaceRequest {
@@ -142,8 +134,6 @@ async fn snapshot_fork_diff_delta_and_drift_checked_merge_back_roundtrip() {
         .unwrap_err();
     assert!(matches!(blocked, SandboxError::FailedPrecondition(_)));
 
-    // 8. Revert host conflict and add non-overlapping host edit -> merge-back succeeds cleanly
-    //    while preserving the non-overlapping host file!
     fs::write(host_dir.join("hello.txt"), "hello v1\n").unwrap();
     fs::write(host_dir.join("host_note.txt"), "keep me\n").unwrap();
     let merged = mgr
@@ -261,8 +251,6 @@ async fn pre_remove_paths_handles_type_changes_full_sync_and_batch_chunking() {
     assert!(push1.pre_remove_paths.is_empty());
     mgr.record_push_complete("sb-tc", &push1).unwrap();
 
-    // Incremental push v1 -> v2 must include both true deletes AND type-changed paths in
-    // `pre_remove_paths`, while reporting only true deletes in `deletes`.
     let push2 = mgr
         .prepare_push_to_sandbox("sb-tc", "v2", "/workspace", false, None)
         .await
@@ -280,8 +268,6 @@ async fn pre_remove_paths_handles_type_changes_full_sync_and_batch_chunking() {
         "pre_remove: {pre_strs:?}"
     );
 
-    // Full sync v1 -> v2 against an already-synced mount must ALSO populate `pre_remove_paths`
-    // so deleted and type-changed paths do not survive in the guest.
     let full_push = mgr
         .prepare_push_to_sandbox("sb-tc", "v2", "/workspace", true, None)
         .await
@@ -296,8 +282,6 @@ async fn pre_remove_paths_handles_type_changes_full_sync_and_batch_chunking() {
     assert!(full_pre.contains(&"swap_dir"), "full_pre: {full_pre:?}");
     assert!(full_pre.contains(&"swap_file"), "full_pre: {full_pre:?}");
 
-    // Multiple mounts on one sandbox: `get_sandbox_info` deterministically returns the most
-    // recently updated mount.
     let push_second_mount = mgr
         .prepare_push_to_sandbox("sb-tc", "v2", "/workspace-b", false, None)
         .await
@@ -308,8 +292,6 @@ async fn pre_remove_paths_handles_type_changes_full_sync_and_batch_chunking() {
     assert_eq!(latest.mount_path, "/workspace-b");
     assert_eq!(latest.branch, "v2");
 
-    // Batch chunking splits > MAX_DELETE_PATHS_PER_BATCH into multiple bounded `/bin/rm`
-    // batches.
     let many: Vec<RelPath> = (0..300)
         .map(|i| RelPath::parse(&format!("dir/file-{i:04}.txt")).unwrap())
         .collect();
@@ -370,8 +352,6 @@ async fn git_merge_back_dry_run_enforces_dirty_and_branch_preconditions() {
     .await
     .unwrap();
 
-    // NewBranch dry-run must reject existing Git branch `main`, ambiguous `HEAD`, and invalid
-    // `git_base_rev` just like non-dry-run execution.
     let exists_err = mgr
         .merge_back(MergeBackWorkspaceRequest {
             base_ref: "base".to_string(),
@@ -415,8 +395,6 @@ async fn git_merge_back_dry_run_enforces_dirty_and_branch_preconditions() {
         .unwrap_err();
     assert!(matches!(bad_rev_err, SandboxError::InvalidArgument(_)));
 
-    // Dirty worktree must fail `WorkingTree` dry-run when `git_allow_dirty == false`, and
-    // succeed when `git_allow_dirty == true`.
     fs::write(repo.join("untracked.txt"), "dirty\n").unwrap();
     let dirty_err = mgr
         .merge_back(MergeBackWorkspaceRequest {

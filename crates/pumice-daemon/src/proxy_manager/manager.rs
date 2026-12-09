@@ -1,5 +1,3 @@
-//! Core [`ProxyManager`] lifecycle, listener spawning, registration, revocation, and metrics.
-
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, RwLock};
@@ -29,8 +27,6 @@ pub(super) struct ActiveSandboxProxy {
     pub(super) handle: TcpProxyHandle,
     pub(super) info: SandboxNetworkInfo,
     pub(super) config: NetworkConfig,
-    /// Ephemeral MITM root CA PEM bound to this listener for its lifetime (preserved across
-    /// `enable_mitm: true -> false -> true` hot-reloads).
     pub(super) mitm_ca_cert_pem: Option<String>,
     pub(super) last_metrics: std::sync::Mutex<MetricsSnapshot>,
 }
@@ -306,7 +302,6 @@ impl ProxyManager {
             .ok()
             .and_then(|mut guard| guard.remove(sandbox_id));
         if let Some(active) = removed {
-            // Revoke from registry first so any concurrent request fails closed immediately.
             self.registry.remove(&active.proxy_id);
             active.flush_metrics_delta(crate::metrics::DaemonMetrics::global());
             active.handle.shutdown().await;

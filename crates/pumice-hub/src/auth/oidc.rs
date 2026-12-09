@@ -217,33 +217,14 @@ impl OidcVerifier {
                 .state
                 .read()
                 .map_err(|_| anyhow!("jwks lock poisoned"))?;
-            if let Some(key) = guard.keys.get(kid) {
-                return Ok(key.clone());
-            }
-            if let Some(last) = guard.last_refresh
-                && last.elapsed() < self.refresh_cooldown
-            {
-                bail!("unknown OIDC `kid` `{kid}` and JWKS refresh cooldown active");
+            if let Some(key) = lookup_key_or_cooldown(&guard, kid, self.refresh_cooldown)? {
+                return Ok(key);
             }
         }
 
         let _refresh_guard = self.refresh_lock.lock().await;
-        {
-            let mut guard = self
-                .state
-                .write()
-                .map_err(|_| anyhow!("jwks lock poisoned"))?;
-            if let Some(key) = guard.keys.get(kid) {
-                return Ok(key.clone());
-            }
-            if let Some(last) = guard.last_refresh
-                && last.elapsed() < self.refresh_cooldown
-            {
-                bail!("unknown OIDC `kid` `{kid}` and JWKS refresh cooldown active");
-            }
-            // Stamp attempt timestamp before fetching so upstream outages/errors still honor
-            // cooldown instead of amplifying unknown-kid floods into outbound JWKS requests.
-            guard.last_refresh = Some(Instant::now());
+        if let Some(key) = self.claim_refresh_cooldown(kid)? {
+            return Ok(key);
         }
 
         let resp = self
@@ -269,6 +250,34 @@ impl OidcVerifier {
             .cloned()
             .ok_or_else(|| anyhow!("OIDC `kid` `{kid}` not present in JWKS"))
     }
+
+    fn claim_refresh_cooldown(&self, kid: &str) -> Result<Option<DecodingKey>> {
+        let mut guard = self
+            .state
+            .write()
+            .map_err(|_| anyhow!("jwks lock poisoned"))?;
+        if let Some(key) = lookup_key_or_cooldown(&guard, kid, self.refresh_cooldown)? {
+            return Ok(Some(key));
+        }
+        guard.last_refresh = Some(Instant::now());
+        Ok(None)
+    }
+}
+
+fn lookup_key_or_cooldown(
+    state: &JwksState,
+    kid: &str,
+    cooldown: Duration,
+) -> Result<Option<DecodingKey>> {
+    if let Some(key) = state.keys.get(kid) {
+        return Ok(Some(key.clone()));
+    }
+    if let Some(last) = state.last_refresh
+        && last.elapsed() < cooldown
+    {
+        bail!("unknown OIDC `kid` `{kid}` and JWKS refresh cooldown active");
+    }
+    Ok(None)
 }
 
 fn build_decoding_keys(jwk_set: &JwkSet) -> Result<HashMap<String, DecodingKey>> {
@@ -385,7 +394,6 @@ mod tests {
 
     use super::*;
 
-    // Test-only 2048-bit RSA JWK public modulus + base64-encoded PKCS#1 private key DER.
     const TEST_N_B64: &str = "-RJ3kVoTQmvVTsSC_oqMBgnMPZcaV80nKvpq1FOtytMGWj0dQtL2pUaKZ6OwpW6-MEVU6eEqr3EOaie--jmVHkqkslSbANNGAMPB5ddzWKVQgtDqG1KteOPuHXLdTufFzbJNTDEsJOyEf13h4NTyABQ6_agLJJ-zZdnQ_Z0ROKpyRHyyA3Ue98VEFsYCqPo41hZ_50_YS18ipdVdUYhViVIVY30vwcJ_euo5y2jNdrc2Q8h3lbwscNq65_CqHQm61UoAGg6kG2jxziduC6EW7uZUoAXwTkHgKUN1WbybvNf1TvsQdp3uqwG8gV0CpldpS3IiMf4RI-TPi8RkvTlzFQ";
     const TEST_E_B64: &str = "AQAB";
     const TEST_DER_B64: &str = "MIIEowIBAAKCAQEA+RJ3kVoTQmvVTsSC/oqMBgnMPZcaV80nKvpq1FOtytMGWj0dQtL2pUaKZ6OwpW6+MEVU6eEqr3EOaie++jmVHkqkslSbANNGAMPB5ddzWKVQgtDqG1KteOPuHXLdTufFzbJNTDEsJOyEf13h4NTyABQ6/agLJJ+zZdnQ/Z0ROKpyRHyyA3Ue98VEFsYCqPo41hZ/50/YS18ipdVdUYhViVIVY30vwcJ/euo5y2jNdrc2Q8h3lbwscNq65/CqHQm61UoAGg6kG2jxziduC6EW7uZUoAXwTkHgKUN1WbybvNf1TvsQdp3uqwG8gV0CpldpS3IiMf4RI+TPi8RkvTlzFQIDAQABAoIBADndPfUBSa8pMS2y/sHW+y/d79qxM5gJW9uiwNXiOOKBgxzMzPL84vtDt5zbTQsp/rplKRSK0KlgqRolcLteTFP0wG2DtV0MOFuuHupgUvZZtaomkfTWEOIghe3GhT6zHuOqVEXquJg9cIzMiVD799rn2Eqc0zXnejyjzWdWKa2RilU+cihUYQSE5yIqsPAdgZah22DfvYlWRovHyzJ4JPX0tw94db0/IRjR3TG5wymkcUVFA7nUrKzX9x/kC1T7xWnCaVgS19iUc/H5S7aCgoupEHxIHa+YzQqhKPSnj/pdajkvyiQTkABD5WPQTupv+3DNqLRVzBlRBLb01pV7uMMCgYEA/SHES8WQDTmt27FdxmOREyB0gMYP9YpFlfYL3y+P13HwiHj8+JUTshNQBoriYTrFq9yFp1a+owbBXOHJCaN8ifdqQYFbbDVZyb0BpFEQ/QNgsUU0Fqv72BKHIUuxIDQojRUI3MtyntMJVi0BJZsRvh+97eYjxYlq8ksL9bBK1k8CgYEA++TsrxEI4q6h5JUYJioDb8W7p4i0Fo5+PdZCjZr/8TkKHi9aeSPxGik3DGTEpySr2137u5fAq50VukR7J5DLhZDx6QKBvIUDRMcnbJmP1vbV/2ewZkDao49HjexKaAXKcUDy6TGXxuwsh1LCGLQ6collzzHGOqLjsL8xle1gK1sCgYAgUxyPFIaFudTi1i6EdBiFmcJm42QMVgD22nm/oYI73/f4ZYLgd6ERP3gbrcak5e1yOfHzYZdsmCM/KjITAgaYU7kE7nDvS4zQv0sjYZrKxJCnco/pSUMa35rT/Kd81kxLX+FG2NAlSgvKLmsUE05bug/1/kqZIig/EqhPUpjr7wKBgQCAMpAqwRaul4YZWbACrFs3ZYEN0Msmt7qUKhmRDBO6Zvc5SYxYHuy0DcnQavCSyF0WtgxJ+v+516aZOAUdq9mIzq3vkrEIiwGQ3XK5GKZWFyXuaI0kXVlo6KDYICv2KQxQ+2clO3ItcUFwVbQm8oLUjAzemEx0xzXuXEAWN8s8BQKBgGB6Q4yO+sSPmwHsv0bAjyx6Wcjkh+gD6JQbIb+e5z72UZsXECmJboEn16e4ILuLycb1MoLp102OmfTLWsg9L0jU1syBOpEZw5Yg8lbifEJlj1hndaslPqHtPnv5u3XHE3o2rRBcBQtGf0htfx06SSNSRV1FHzKqaFCjXNtfI9a2";
@@ -491,7 +499,6 @@ mod tests {
         assert_eq!(grant.cache_mode, CacheMode::Ro);
         assert_eq!(grant.pr_number, Some(42));
 
-        // Expired token rejected.
         let expired = TestClaims {
             exp: now_secs.saturating_sub(120),
             ..claims
@@ -502,7 +509,6 @@ mod tests {
             .await
             .unwrap_err();
 
-        // Wrong audience rejected.
         let wrong_aud = TestClaims {
             aud: "wrong-audience",
             ..claims
@@ -513,7 +519,6 @@ mod tests {
             .await
             .unwrap_err();
 
-        // HS256 / alg confusion rejected.
         let hs_header = Header::new(Algorithm::HS256);
         let hs_jwt = encode(
             &hs_header,
@@ -526,7 +531,6 @@ mod tests {
             .await
             .unwrap_err();
 
-        // Unknown kid blocked by active cooldown instead of hammering JWKS endpoint.
         let mut bad_kid = Header::new(Algorithm::RS256);
         bad_kid.kid = Some("unknown-kid".to_owned());
         let bad_kid_jwt = encode(&bad_kid, &claims, &test_encoding_key()).unwrap();

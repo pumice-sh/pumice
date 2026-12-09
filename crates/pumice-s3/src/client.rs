@@ -814,7 +814,6 @@ mod tests {
     #[tokio::test]
     async fn client_put_head_get_stream_retry_and_security_guards() {
         let creds = SigV4Credentials::new("AKIDTEST", "SECRET", None).unwrap();
-        // Reject plain HTTP on non-loopback without allow_http.
         let _ = S3Config::new(
             "http://s3.example.com",
             "bkt",
@@ -874,7 +873,6 @@ mod tests {
             .expect("head exists");
         assert_eq!(head_meta.size_bytes, payload.len() as u64);
 
-        // First GET returns 503 and retries automatically.
         let dst = tmp.path().join("download.bin");
         let dl_meta = client
             .get_object_to_file("caches/v1/rust-main.img.gz", &dst, 1024 * 1024)
@@ -884,7 +882,6 @@ mod tests {
         assert_eq!(dl_meta.sha256.as_deref(), put_meta.sha256.as_deref());
         assert_eq!(tokio::fs::read(&dst).await.unwrap(), payload);
 
-        // Size cap aborts cleanly.
         let _ = client
             .get_object("caches/v1/rust-main.img.gz", 1024)
             .await

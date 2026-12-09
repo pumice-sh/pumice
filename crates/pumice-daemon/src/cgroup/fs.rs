@@ -1,5 +1,3 @@
-//! Low-level cgroupfs, procfs, sysfs, and RAII cleanup helpers.
-
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -12,7 +10,6 @@ use super::{CgroupApplyReport, DAEMON_LEAF_CGROUP, SandboxCgroupLimits};
 
 const SYS_DEV_BLOCK_DIR: &str = "/sys/dev/block";
 
-/// Serializes one-time `cgroup.subtree_control` + daemon leaf migration across concurrent sandboxes.
 static CGROUP_SUBTREE_LOCK: Mutex<()> = Mutex::new(());
 
 /// RAII handle owning a per-sandbox cgroup v2 directory (`rmdir` cleanup on destroy/drop).
@@ -290,7 +287,6 @@ pub(super) fn is_direct_child_of(pid: u32, parent_pid: u32) -> bool {
 pub(super) fn parse_proc_stat_ppid(stat_line: &str) -> Option<u32> {
     let rparen = stat_line.rfind(')')?;
     let after = stat_line.get(rparen + 1..)?.trim_start();
-    // Fields after `(comm)`: state (0), ppid (1)
     let mut parts = after.split_whitespace();
     let _state = parts.next()?;
     parts.next()?.parse::<u32>().ok()

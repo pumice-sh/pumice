@@ -36,10 +36,8 @@ pub const MIN_ROOTFS_BYTES: u64 = 64 * 1024 * 1024;
 pub const DEFAULT_KERNEL_CMDLINE: &str = "console=ttyS0 reboot=k panic=1 pci=off root=/dev/pmem0 \
                                           ro rootflags=dax init=/sbin/pumice-agent quiet \
                                           cryptomgr.notests=1";
-/// Default Alpine Docker image used when host `mkfs.erofs` is absent.
 const DEFAULT_EROFS_DOCKER_IMAGE: &str = "alpine:3.24";
 
-/// EROFS on-disk superblock constants (`fs/erofs/erofs_fs.h`) used in test fixtures.
 #[cfg(test)]
 const EROFS_SUPER_OFFSET: usize = 1024;
 #[cfg(test)]
@@ -792,7 +790,6 @@ pub fn gc_images(images_dir: &Path) -> Result<ImageGcReport> {
     let store = ImageCasStore::open(&cas_dir)
         .with_context(|| format!("failed to open image CAS store at {}", cas_dir.display()))?;
 
-    // Prune orphaned CAS manifests whose image directory under `images_dir` was deleted externally.
     if images_dir.is_dir() {
         let canonical_images_dir =
             fs::canonicalize(images_dir).unwrap_or_else(|_| images_dir.to_path_buf());
@@ -869,8 +866,6 @@ fn inject_pumice_runtime(
 
     let etc_dir = resolve_in_rootfs(rootfs, Path::new("etc"), true)?;
     let hostname_path = etc_dir.join("hostname");
-    // Use `symlink_metadata` (not `.exists()`) so a dangling symlink inside the OCI image cannot
-    // redirect writes onto the host filesystem.
     if fs::symlink_metadata(&hostname_path).is_err() {
         fs::write(&hostname_path, b"pumice\n")?;
     }
@@ -899,7 +894,6 @@ fn inject_pumice_runtime(
         symlink("/sbin/pumice-agent", &init_link)?;
     }
 
-    // Bake OCI metadata for PID 1 (`pumice-agent`) and introspection.
     let pumice_etc = resolve_in_rootfs(rootfs, Path::new("etc/pumice"), true)?;
     let mut env_bytes = Vec::new();
     for (k, v) in &config.env {
@@ -1257,7 +1251,6 @@ fn compute_dir_stats(root: &Path) -> Result<(u64, u64)> {
             if meta.is_dir() {
                 stack.push(path);
             } else {
-                // Account for 4 KiB block rounding + inode/extent overhead.
                 total_bytes = total_bytes.saturating_add(align_up(meta.len().max(1), 4096) + 512);
             }
         }
@@ -1291,8 +1284,6 @@ pub fn resolve_agent_bin(explicit: Option<&Path>) -> Result<PathBuf> {
     if let Ok(exe) = env::current_exe()
         && let Some(exe_dir) = exe.parent()
     {
-        // Prefer static musl target builds over a sibling host glibc binary (e.g.
-        // `target/debug/pumice-agent` built by `cargo test`), which would panic in Alpine/scratch.
         if let Some(target_root) = exe_dir.parent() {
             candidates.push(
                 target_root
@@ -1332,8 +1323,6 @@ pub fn resolve_agent_bin(explicit: Option<&Path>) -> Result<PathBuf> {
     );
 }
 
-/// Returns `true` when `path` is a 64-bit ELF executable with no `PT_INTERP` dynamic linker
-/// segment (covers both fully static and static-PIE musl binaries).
 fn is_static_elf(path: &Path) -> bool {
     const ELF_MAGIC: [u8; 4] = [0x7f, b'E', b'L', b'F'];
     const ELFCLASS64: u8 = 2;
@@ -1420,7 +1409,6 @@ fn now_unix_millis() -> u64 {
         .unwrap_or(0)
 }
 
-/// Ensures staging directories (including any extracted read-only subdirs) are always cleaned up.
 struct StagingGuard {
     dir: PathBuf,
 }
@@ -1508,7 +1496,6 @@ mod tests {
 
         inject_pumice_runtime(&rootfs, &fake_agent, &cfg, "evil").unwrap();
 
-        // None of the host canary targets may be created or modified!
         for canary in [
             &canary_hostname,
             &canary_hosts,
@@ -1522,7 +1509,6 @@ mod tests {
                 canary.display()
             );
         }
-        // Baked pumice metadata files inside rootfs must be real regular files, not symlinks.
         assert!(
             fs::symlink_metadata(rootfs.join("etc/pumice/env"))
                 .unwrap()
@@ -1540,21 +1526,21 @@ mod tests {
         let make_elf = |p_type: u32| -> Vec<u8> {
             let mut bytes = vec![0u8; 64 + 56];
             bytes[0..4].copy_from_slice(b"\x7fELF");
-            bytes[4] = 2; // ELFCLASS64
-            bytes[5] = 1; // ELFDATA2LSB
-            bytes[32..40].copy_from_slice(&64u64.to_le_bytes()); // e_phoff
-            bytes[54..56].copy_from_slice(&56u16.to_le_bytes()); // e_phentsize
-            bytes[56..58].copy_from_slice(&1u16.to_le_bytes()); // e_phnum
+            bytes[4] = 2;
+            bytes[5] = 1;
+            bytes[32..40].copy_from_slice(&64u64.to_le_bytes());
+            bytes[54..56].copy_from_slice(&56u16.to_le_bytes());
+            bytes[56..58].copy_from_slice(&1u16.to_le_bytes());
             bytes[64..68].copy_from_slice(&p_type.to_le_bytes());
             bytes
         };
 
         let static_bin = tmp.path().join("static-agent");
-        fs::write(&static_bin, make_elf(1)).unwrap(); // PT_LOAD only
+        fs::write(&static_bin, make_elf(1)).unwrap();
         assert!(is_static_elf(&static_bin));
 
         let dynamic_bin = tmp.path().join("dynamic-agent");
-        fs::write(&dynamic_bin, make_elf(3)).unwrap(); // PT_INTERP
+        fs::write(&dynamic_bin, make_elf(3)).unwrap();
         assert!(!is_static_elf(&dynamic_bin));
 
         let script = tmp.path().join("script");
@@ -1620,9 +1606,6 @@ mod tests {
         fs::create_dir_all(&rootfs_dir).unwrap();
         let fake_mkfs = tmp.path().join("mkfs.erofs");
 
-        // Write a mock `mkfs.erofs` executable that produces an unpadded 8192B valid DAX EROFS
-        // superblock and checks the expected DAX flags (`-b 4096`, `--chunksize=4096`,
-        // `noinline_data`).
         let script = r#"#!/bin/sh
 set -eu
 out=""
@@ -1658,7 +1641,6 @@ PY
         assert_eq!(built, PMEM_ALIGNMENT_BYTES);
         assert_eq!(fs::metadata(&out_img).unwrap().len(), PMEM_ALIGNMENT_BYTES);
 
-        // Explicit `--size-mib 4` pads up to 4 MiB.
         let out_4m = tmp.path().join("rootfs-4m.erofs");
         let built_4m = build_aligned_erofs(&rootfs_dir, &out_4m, Some(4), &tooling).unwrap();
         assert_eq!(built_4m, 4 * 1024 * 1024);

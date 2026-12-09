@@ -1,5 +1,3 @@
-//! Outbound HTTP request validation and two-phase atomic placeholder injection.
-
 use std::collections::BTreeSet;
 
 use aho_corasick::AhoCorasick;
@@ -165,7 +163,6 @@ impl SecretVault {
             raw_path,
         };
 
-        // Phase 1: scan headers (including decoded Basic auth), URI path+query, and body.
         self.validate_headers(matcher, scope, headers)?;
         if let Some(pq) = uri.path_and_query() {
             self.validate_bytes(
@@ -177,7 +174,6 @@ impl SecretVault {
         }
         self.validate_bytes(matcher, scope, RequestLocation::Body, body.as_ref())?;
 
-        // Phase 2: prepare all authorized substitutions before mutating caller buffers.
         let mut injected = BTreeSet::new();
         let mut encoded_pairs = Vec::new();
 
@@ -196,7 +192,6 @@ impl SecretVault {
                 Bytes::from(rewritten)
             });
 
-        // Commit mutations atomically now that all fallible steps have succeeded.
         if let Some(rebuilt) = new_headers {
             headers.clear();
             for (name, value) in rebuilt {
@@ -251,8 +246,6 @@ impl SecretVault {
                 }
                 continue;
             }
-            // Secret method/path scope violations ALWAYS fail closed (403, never leave opaque or
-            // pass placeholder through).
             if !binding.allowed_methods.is_empty() {
                 let Some(raw_method) = scope.method else {
                     return Err(SecretInjectionError::ScopeDenied {

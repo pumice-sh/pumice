@@ -3,9 +3,6 @@
     reason = "integration test crate defines top-level #[test] functions"
 )]
 
-//! Integration tests for `pumice-daemon`'s opt-in, localhost-bound, read-only Prometheus
-//! `/metrics` HTTP endpoint.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -52,7 +49,6 @@ async fn metrics_http_serves_prometheus_text_and_enforces_read_only() {
     let bound = DaemonServer::bind(cfg).unwrap();
     let mgr = Arc::clone(bound.manager());
 
-    // Register a managed sandbox so live SandboxManager gauges reflect non-zero state.
     mgr.register_managed_sandbox("sb-metrics-1".into(), String::new(), None, None)
         .unwrap();
 
@@ -78,7 +74,6 @@ async fn metrics_http_serves_prometheus_text_and_enforces_read_only() {
             .await
     });
 
-    // 1. GET /metrics returns 200 OK with Prometheus 0.0.4 text format & live sandbox state.
     let resp = send_raw_http(
         addr,
         "GET /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
@@ -124,7 +119,6 @@ async fn metrics_http_serves_prometheus_text_and_enforces_read_only() {
         "body={body}"
     );
 
-    // 2. HEAD /metrics returns 200 OK with empty body and non-zero Content-Length.
     let head_resp = send_raw_http(
         addr,
         "HEAD /metrics?foo=bar HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
@@ -134,12 +128,10 @@ async fn metrics_http_serves_prometheus_text_and_enforces_read_only() {
     assert!(head_headers.starts_with("HTTP/1.1 200 OK"));
     assert!(head_body.is_empty());
 
-    // 3. GET /healthz returns 200 ok.
     let health_resp = send_raw_http(addr, "GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n").await;
     assert!(health_resp.starts_with("HTTP/1.1 200 OK"));
     assert!(health_resp.ends_with("ok\n"));
 
-    // 4. Write/mutating HTTP methods are rejected with 405 Method Not Allowed.
     for method in ["POST", "PUT", "DELETE", "PATCH"] {
         let mut_resp = send_raw_http(
             addr,
@@ -153,7 +145,6 @@ async fn metrics_http_serves_prometheus_text_and_enforces_read_only() {
         assert!(mut_resp.contains("Allow: GET, HEAD"));
     }
 
-    // 5. Unknown paths return 404 Not Found.
     let not_found = send_raw_http(addr, "GET /unknown HTTP/1.1\r\nHost: localhost\r\n\r\n").await;
     assert!(not_found.starts_with("HTTP/1.1 404 Not Found"));
 

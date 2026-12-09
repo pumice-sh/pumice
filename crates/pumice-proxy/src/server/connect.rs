@@ -1,5 +1,3 @@
-//! HTTPS `CONNECT` tunneling and opt-in TLS MITM inspection handlers.
-
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -75,8 +73,6 @@ pub(super) async fn handle_connect(
         }
     };
 
-    // Enforce pre-DNS policy check before checking whether MITM is opted in for this host, so
-    // non-allowlisted domains never probe MITM capability or touch DNS.
     match profile.policy().evaluate_host(&host, port) {
         PolicyDecision::Allow => {}
         PolicyDecision::DenyPolicy { reason } => {
@@ -165,7 +161,6 @@ pub(super) async fn handle_connect(
     let connect_timeout = state.limits.connect_timeout;
     let tunnel_permit = Arc::clone(&permit);
     tokio::spawn(async move {
-        // Hold the connection concurrency permit for the full lifetime of the CONNECT tunnel.
         let _permit = tunnel_permit;
         match timeout(connect_timeout, hyper::upgrade::on(req)).await {
             Ok(Ok(upgraded)) => {
@@ -271,7 +266,6 @@ async fn handle_connect_mitm(
     let task_state = Arc::clone(&state);
     let task_host = host.clone();
     tokio::spawn(async move {
-        // Hold the connection concurrency permit for the full lifetime of the MITM tunnel.
         let _permit = tunnel_permit;
         if *shutdown_rx.borrow() || idle_timeout.is_zero() {
             return;
@@ -418,8 +412,6 @@ async fn handle_mitm_http_request(
 ) -> Response<Full<Bytes>> {
     state.metrics.requests_total.fetch_add(1, Ordering::Relaxed);
     let method = req.method().clone();
-    // Always consume the pre-connected CONNECT upstream socket on Request 1 so an early
-    // rejection (400/403/408/413) never leaves a stale socket for a subsequent request.
     let preconnected = first_upstream.lock().await.take();
 
     let Some(profile) = state.profile_source.resolve(&state.sandbox_id) else {

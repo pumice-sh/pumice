@@ -200,7 +200,6 @@ struct SoakComparisonReport {
     passed: bool,
 }
 
-/// RAII guard for the spawned `pumiced` process (terminates only this exact child PID).
 struct DaemonGuard {
     child: Child,
 }
@@ -427,8 +426,6 @@ async fn run() -> Result<bool> {
 
     match args.rootfs_fs {
         RootfsFsArg::Both => {
-            // Fail fast on missing images, bad superblocks, missing digests, or pre-EROFS kernels
-            // before spending time running the first live KVM suite.
             validate_assets_selection(
                 &args.assets_dir,
                 SingleRootfsSelection::Specific(RootfsFs::Ext4),
@@ -751,8 +748,6 @@ async fn prepare_c0_baseline(
     client: &mut SandboxServiceClient<Channel>,
     expected_fs: RootfsFs,
 ) -> Result<(String, String)> {
-    // Boot a single warm baseline sandbox (256 MiB RAM, 1 vCPU), seed C0 state + pre-warmed
-    // background daemon, and capture warm baseline checkpoint C0.
     let created = client
         .create_sandbox(CreateSandboxRequest {
             name: "bench-base".into(),
@@ -773,7 +768,6 @@ async fn prepare_c0_baseline(
         bail!("base sandbox did not reach READY");
     }
 
-    // Confirm inside the live guest kernel that the requested rootfs filesystem actually mounted.
     let guest_rootfs_verified = run_command_ok(
         client,
         &base_sb.id,
@@ -799,8 +793,6 @@ async fn prepare_c0_baseline(
         );
     }
 
-    // Prepare C0 fixture: baseline file, detached long-lived background daemon process, and
-    // warm `/bin/echo` binary in guest page cache.
     let setup_out = run_command_ok(
         client,
         &base_sb.id,
@@ -829,7 +821,6 @@ async fn prepare_c0_baseline(
         .checkpoint
         .context("empty CreateCheckpointResponse")?;
 
-    // Remove the cold boot source sandbox now that C0 is captured.
     client
         .remove_sandbox(RemoveSandboxRequest {
             sandbox_id: base_sb.id.clone(),
@@ -870,7 +861,6 @@ async fn run_suite(
     let (c0_id, guest_rootfs_verified) =
         prepare_c0_baseline(&mut client, resolved.rootfs_fs).await?;
 
-    // Locate C0 snapshot + memory files on disk for direct VMM <-> agent Gate 1a ping RTT.
     let c0_dir = state_dir.join("checkpoints").join(&c0_id);
     let c0_snap = c0_dir.join("state.snap");
     let c0_mem = c0_dir.join("mem.bin");
@@ -884,7 +874,6 @@ async fn run_suite(
         colocation: args.colocation,
     };
 
-    // Wait briefly so SpareVmmPool has pre-warmed idle Firecracker processes ready.
     tokio::time::sleep(Duration::from_millis(250)).await;
 
     let gate1 = run_gate1_control_plane(&mut client, vmm_bin, &c0_id, &c0_snap, &c0_mem, &params)
@@ -907,7 +896,6 @@ async fn run_suite(
         .await
         .context("Gate 5 failed")?;
 
-    // Remove C0 before Gate 6 dogfooding so Gate 6 starts with a clean daemon.
     client
         .remove_checkpoint(RemoveCheckpointRequest {
             checkpoint_id: c0_id,

@@ -3,10 +3,6 @@
     reason = "integration test crate defines top-level #[tokio::test] functions"
 )]
 
-//! End-to-end tests for S3/R2 cold-node lazy CAS blob & CacheKey hydration in `pumiced`:
-//! CAS write-through publish, lazy `missing-blobs`/`GET` hydration, tampered CAS rejection,
-//! `CacheKey` gzip publish, concurrent single-flight hydration, and corrupted manifest rejection.
-
 use std::collections::HashMap;
 use std::fs;
 use std::io::Write as _;
@@ -225,19 +221,16 @@ async fn s3_lazy_cas_and_cache_hydration_and_corruption_guards() {
     let (warm_mgr, warm_router) = build_daemon_router(&tmp, "node-warm", Some(&s3_url));
     let (_cold_mgr, cold_router) = build_daemon_router(&tmp, "node-cold", Some(&s3_url));
 
-    // Plain node reports artifact_store_configured = false and 501 on hydrate/publish.
     let (st, plain_status) = send_json(&plain_router, Method::GET, "/v1/node/status", None).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(plain_status["artifact_store_configured"], false);
     let (st, _) = send_json(&plain_router, Method::POST, "/v1/caches/k1/hydrate", None).await;
     assert_eq!(st, StatusCode::NOT_IMPLEMENTED);
 
-    // Hydrating nodes report artifact_store_configured = true.
     let (st, cold_status) = send_json(&cold_router, Method::GET, "/v1/node/status", None).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(cold_status["artifact_store_configured"], true);
 
-    // 1. CAS write-through on warm node + lazy missing-blobs hydration on cold node.
     let payload_a = b"phase3b-lazy-cas-blob-a".to_vec();
     let digest_a = sha256_hex(&payload_a);
     let (st, _, _) = send_raw(
@@ -277,7 +270,6 @@ async fn s3_lazy_cas_and_cache_hydration_and_corruption_guards() {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(missing_resp["missing"], json!([digest_absent]));
 
-    // Lazy GET /v1/cas/blobs/{digest} pulls and verifies directly on cache miss.
     let payload_b = b"phase3b-lazy-cas-blob-b".to_vec();
     let digest_b = sha256_hex(&payload_b);
     let s3_key_b = format!(
@@ -303,7 +295,6 @@ async fn s3_lazy_cas_and_cache_hydration_and_corruption_guards() {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(fetched_b, payload_b);
 
-    // Tampered CAS blob in S3 is rejected cleanly.
     let expected_c = sha256_hex(b"good-data-c");
     let s3_key_c = format!(
         "pumice-art/fleet-e2e/cas/v1/{}/{}/{expected_c}",
@@ -335,7 +326,6 @@ async fn s3_lazy_cas_and_cache_hydration_and_corruption_guards() {
     .await;
     assert_eq!(st, StatusCode::BAD_GATEWAY);
 
-    // 2. CacheKey publish on warm node + concurrent single-flight hydrate on cold node.
     let disk_id = DiskId::try_new("warm-seed").unwrap();
     let disk_path = warm_mgr.disks().store().disk_path(&disk_id);
     let raw_img = vec![0x5A_u8; 16_384];
@@ -393,7 +383,6 @@ async fn s3_lazy_cas_and_cache_hydration_and_corruption_guards() {
         promoted.digest_sha256
     );
 
-    // 3. Corrupted manifest SHA-256 fails cleanly without installing base.
     let mut enc = GzEncoder::new(Vec::new(), Compression::fast());
     enc.write_all(&[0x77_u8; 4096]).unwrap();
     let gz_bad = enc.finish().unwrap();

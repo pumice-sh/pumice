@@ -3,10 +3,6 @@
     reason = "integration test crate defines top-level #[tokio::test] functions"
 )]
 
-//! End-to-end tests proving `pumice-hub` reverse proxy delivers NDJSON streams incrementally
-//! over both `tunnel://` WebSocket reverse tunnels and direct HTTP hosts, and propagates client
-//! disconnect as `TunnelMessage::Cancel`.
-
 use std::convert::Infallible;
 use std::fs;
 use std::net::SocketAddr;
@@ -284,7 +280,6 @@ async fn tunnel_streaming_ndjson_delivers_incrementally_and_cancels_on_drop() {
                                                 data: Bytes::from_static(b"{\"type\":\"stdout\",\"data\":\"chunk1\"}\n"),
                                             }).unwrap();
                                             let _ = tx.send(c1).await;
-                                            // Wait until client actually observes chunk 1!
                                             gate.notified().await;
                                             let c2 = encode_message(&TunnelMessage::ResponseChunk {
                                                 request_id,
@@ -316,7 +311,6 @@ async fn tunnel_streaming_ndjson_delivers_incrementally_and_cancels_on_drop() {
         }
     });
 
-    // Wait for READY host state.
     let mut ready = false;
     for _ in 0..40 {
         let (_, list) = http_json(hub_addr, "GET", "/v1/fleet/hosts", Some(ADMIN_TOK), None).await;
@@ -349,7 +343,6 @@ async fn tunnel_streaming_ndjson_delivers_incrementally_and_cancels_on_drop() {
         .to_owned();
     let stream_path = format!("/v1/fleet/leases/{lease_id}/proxy/v1/sandboxes/{sb_id}/run/stream");
 
-    // 1. Open streaming request and read chunk 1 BEFORE releasing chunk 2.
     let tcp = TcpStream::connect(hub_addr).await.unwrap();
     let (mut sender, conn) = http1::handshake(TokioIo::new(tcp)).await.unwrap();
     tokio::spawn(async move {
@@ -369,13 +362,11 @@ async fn tunnel_streaming_ndjson_delivers_incrementally_and_cancels_on_drop() {
     let chunk1 = read_next_data_chunk(&mut body).await.expect("first chunk");
     assert!(std::str::from_utf8(&chunk1).unwrap().contains("chunk1"));
 
-    // Now unblock chunk 2 -> verifies incremental non-buffered streaming!
     release_second_chunk.notify_one();
     let chunk2 = read_next_data_chunk(&mut body).await.expect("second chunk");
     assert!(std::str::from_utf8(&chunk2).unwrap().contains("exit_code"));
     assert!(read_next_data_chunk(&mut body).await.is_none());
 
-    // 2. Second request: read chunk 1 then drop connection early -> hub must send Cancel!
     let tcp2 = TcpStream::connect(hub_addr).await.unwrap();
     let (mut sender2, conn2) = http1::handshake(TokioIo::new(tcp2)).await.unwrap();
     let conn2_task = tokio::spawn(async move {

@@ -1042,8 +1042,6 @@ pub fn format_checkpoint_tree(checkpoints: &[CheckpointInfo]) -> String {
         render_children(root.id.as_str(), "", &children, &mut visited, &mut out);
     }
 
-    // Fallback pass so disconnected parent cycles (e.g., corrupted A -> B -> A metadata) are
-    // rendered deterministically rather than silently omitted.
     let mut remaining: Vec<&CheckpointInfo> = checkpoints
         .iter()
         .filter(|cp| !visited.contains(cp.id.as_str()))

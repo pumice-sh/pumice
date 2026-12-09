@@ -1,5 +1,3 @@
-//! Compiled [`SecretVault`] container, accessors, and [`SecretVaultBuilder`].
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -140,7 +138,6 @@ impl SecretVaultBuilder {
             }
         }
 
-        // Prevent duplicate or substring-overlapping placeholders.
         for (i, a) in self.bindings.iter().enumerate() {
             for b in self.bindings.iter().skip(i + 1) {
                 let pa = a.placeholder.as_str();
@@ -180,9 +177,6 @@ impl SecretVaultBuilder {
             .build(&placeholder_patterns)
             .map_err(|e| SecretError::MatcherBuild(e.to_string()))?;
 
-        // Index raw, RFC 3986 percent-encoded (upper/lower hex), and JSON-escaped secret forms
-        // for response scrubbing so special-character credentials echoed in URLs or JSON are
-        // still redacted.
         let mut secret_patterns: Vec<Vec<u8>> = Vec::new();
         let mut scrub_entries: Vec<ScrubEntry> = Vec::new();
         for binding in &self.bindings {
@@ -212,7 +206,6 @@ impl SecretVaultBuilder {
             .build(&secret_patterns)
             .map_err(|e| SecretError::MatcherBuild(e.to_string()))?;
 
-        // Zeroize temporary pattern copies before returning.
         for pat in &mut secret_patterns {
             pat.zeroize();
         }

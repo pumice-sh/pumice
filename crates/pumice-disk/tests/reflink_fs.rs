@@ -99,7 +99,6 @@ mod tests {
             parent_dir.display()
         );
 
-        // Mutate the clone and prove base + snapshot stay untouched (CoW isolation).
         let clone_path = store.disk_path(&clone_id);
         let snap_path = store.snapshot_path(&base_id, &snap_id);
         write_at(&clone_path, 0, CLONE_MUTATED);
@@ -110,7 +109,6 @@ mod tests {
         assert_eq!(read_exact_at(&base_path, 0, HEAD_V1.len()), HEAD_V1);
         assert_eq!(read_exact_at(&snap_path, 0, HEAD_V1.len()), HEAD_V1);
 
-        // Mutate base at both offsets, then atomically roll back from snapshot via FICLONE.
         write_at(&base_path, 0, BASE_OVERWRITTEN_HEAD);
         write_at(&base_path, MID_OFFSET, BASE_OVERWRITTEN_MID);
         let rb_rep = store
@@ -129,7 +127,6 @@ mod tests {
             CLONE_MUTATED
         );
 
-        // Verify forced sparse-copy fallback also succeeds cleanly on the same filesystem.
         let sparse_dst = tmp.path().join("sparse-copy-check.raw");
         let sparse_rep = clone_image_sparse_only(
             &base_path,

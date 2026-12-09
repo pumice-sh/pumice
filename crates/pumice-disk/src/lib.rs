@@ -24,7 +24,6 @@ pub use types::{
     OverwritePolicy, SnapshotId,
 };
 
-// Compile-time guarantees that primary library types remain `Send + Sync + 'static`.
 const _: () = {
     const fn assert_send_sync<T: Send + Sync + 'static>() {}
     assert_send_sync::<DiskError>();

@@ -17,18 +17,14 @@ use pumice_proto::wire::{
 use crate::exec::DATA_TX_HIGH_WATER;
 use crate::transport::PortChannel;
 
-/// Initial credit granted to host for `CopyToSandbox`.
 const INBOUND_INITIAL_CREDIT: u32 = 256 * 1024;
 
-/// Replenish credit back to host whenever this many bytes are consumed.
 const CREDIT_REPLENISH_THRESHOLD: u32 = 64 * 1024;
 
-/// Maximum bytes emitted per outbound `CopyChunk` frame.
 const OUTBOUND_CHUNK_SIZE: usize = 64 * 1024;
 
-/// Defensive limits for guest-side tar extraction.
 const MAX_EXTRACT_FILES: u64 = 100_000;
-const MAX_EXTRACT_BYTES: u64 = 1024 * 1024 * 1024; // 1 GiB
+const MAX_EXTRACT_BYTES: u64 = 1024 * 1024 * 1024;
 
 #[derive(Debug)]
 enum CopyOp {
@@ -335,54 +331,19 @@ impl CopyManager {
             return;
         };
 
-        let mut credit_to_send: u32 = 0;
-        let write_result: io::Result<()> = match op {
+        let write_result = match op {
             CopyOp::InboundSingleFile {
-                file,
+                file: sink,
                 bytes_received,
                 unacked_credit,
                 ..
-            } => {
-                let res = if frame.payload.is_empty() {
-                    Ok(())
-                } else {
-                    file.write_all(&frame.payload)
-                };
-                if res.is_ok() {
-                    let n = frame.payload.len();
-                    *bytes_received = bytes_received.saturating_add(n as u64);
-                    *unacked_credit =
-                        unacked_credit.saturating_add(u32::try_from(n).unwrap_or(u32::MAX));
-                    if !is_eof && *unacked_credit >= CREDIT_REPLENISH_THRESHOLD {
-                        credit_to_send = *unacked_credit;
-                        *unacked_credit = 0;
-                    }
-                }
-                res
             }
-            CopyOp::InboundArchive {
-                spool,
+            | CopyOp::InboundArchive {
+                spool: sink,
                 bytes_received,
                 unacked_credit,
                 ..
-            } => {
-                let res = if frame.payload.is_empty() {
-                    Ok(())
-                } else {
-                    spool.write_all(&frame.payload)
-                };
-                if res.is_ok() {
-                    let n = frame.payload.len();
-                    *bytes_received = bytes_received.saturating_add(n as u64);
-                    *unacked_credit =
-                        unacked_credit.saturating_add(u32::try_from(n).unwrap_or(u32::MAX));
-                    if !is_eof && *unacked_credit >= CREDIT_REPLENISH_THRESHOLD {
-                        credit_to_send = *unacked_credit;
-                        *unacked_credit = 0;
-                    }
-                }
-                res
-            }
+            } => write_inbound_chunk(sink, bytes_received, unacked_credit, &frame.payload, is_eof),
             CopyOp::OutboundStream { .. } => {
                 send_error(
                     ctrl,
@@ -395,17 +356,20 @@ impl CopyManager {
             }
         };
 
-        if let Err(e) = write_result {
-            self.ops.remove(&req_id);
-            send_error(
-                ctrl,
-                epoch_id,
-                req_id,
-                io_error_code(&e),
-                &format!("copy write failed: {e}"),
-            );
-            return;
-        }
+        let credit_to_send = match write_result {
+            Ok(credit) => credit,
+            Err(e) => {
+                self.ops.remove(&req_id);
+                send_error(
+                    ctrl,
+                    epoch_id,
+                    req_id,
+                    io_error_code(&e),
+                    &format!("copy write failed: {e}"),
+                );
+                return;
+            }
+        };
 
         if credit_to_send > 0 {
             let fc = FlowCredit {
@@ -581,6 +545,27 @@ impl CopyManager {
     }
 }
 
+fn write_inbound_chunk(
+    sink: &mut File,
+    bytes_received: &mut u64,
+    unacked_credit: &mut u32,
+    payload: &[u8],
+    is_eof: bool,
+) -> io::Result<u32> {
+    if !payload.is_empty() {
+        sink.write_all(payload)?;
+    }
+    let n = payload.len();
+    *bytes_received = bytes_received.saturating_add(n as u64);
+    *unacked_credit = unacked_credit.saturating_add(u32::try_from(n).unwrap_or(u32::MAX));
+    if !is_eof && *unacked_credit >= CREDIT_REPLENISH_THRESHOLD {
+        let credit = *unacked_credit;
+        *unacked_credit = 0;
+        return Ok(credit);
+    }
+    Ok(0)
+}
+
 /// Validate a guest filesystem path (must be non-empty, NUL-free, absolute, and free of `..`).
 pub fn validate_guest_path(raw: &str) -> Result<PathBuf, (ErrorCode, String)> {
     if raw.is_empty() {
@@ -637,7 +622,6 @@ pub fn sanitize_archive_entry_path(entry_path: &Path) -> Result<PathBuf, (ErrorC
     Ok(clean)
 }
 
-/// Validate that a relative symlink target resolves strictly inside the extraction root.
 fn validate_symlink_target(entry_rel: &Path, target: &Path) -> Result<(), (ErrorCode, String)> {
     if target.is_absolute() {
         return Err((
@@ -930,11 +914,9 @@ fn append_dir_recursive<W: Write>(
     Ok(())
 }
 
-/// Create an anonymous unlinked temp file under `/tmp` (using `O_TMPFILE` with fallback).
 fn create_unlinked_tempfile() -> io::Result<File> {
     use std::os::fd::FromRawFd;
 
-    // Try Linux O_TMPFILE first (immediately unlinked, zero cleanup needed).
     // SAFETY: valid NUL-terminated path and O_TMPFILE flags.
     let fd = unsafe {
         libc::open(
@@ -948,7 +930,6 @@ fn create_unlinked_tempfile() -> io::Result<File> {
         return Ok(unsafe { File::from_raw_fd(fd) });
     }
 
-    // Fallback: unique file in /tmp immediately unlinked.
     let pid = std::process::id();
     for attempt in 0u32..1024 {
         let path = format!("/tmp/.pumice-copy-{pid}-{attempt}");

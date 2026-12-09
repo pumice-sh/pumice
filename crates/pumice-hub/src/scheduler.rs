@@ -265,9 +265,6 @@ mod tests {
         assert_eq!(decision.matched_checkpoint_id.as_deref(), Some("cp-c0"));
         assert!(!decision.matched_cache_key);
 
-        // Under low-memory backpressure (<20% free), warm C0 still beats cold?
-        // 10_000 + ~150 - 5_000 = 5_150 > 2_000 + 937 = 2_937. Warm C0 only spills if
-        // warm host fails hard memory/slot filters OR has only CacheKey vs plenty of RAM:
         let cache_starved = HostCandidate {
             host: mk_host("host-cache-low", HostState::Ready, 4_000, 32_000),
             artifacts: vec![HostArtifact {

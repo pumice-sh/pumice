@@ -1,17 +1,3 @@
-//! Auto-detecting live `/dev/kvm` subprocess CLI E2E integration tests.
-//!
-//! Spawns a real `pumiced` daemon and exercises `pumice` CLI subcommands end-to-end:
-//! - Named persistent PTY sessions: `sandbox run -it --session --detach-on-disconnect`,
-//!   `sandbox sessions`, `sandbox attach --replay-bytes --cols --rows`, and `sandbox close-session`.
-//! - Live network & secret hot-reload across CLI (`sandbox update-network`, `sandbox reload-secrets`)
-//!   and stdio MCP (`sandbox_update_network`, `sandbox_reload_secrets`) with persistent PTY survival
-//!   and graceful `SIGTERM` teardown of `pumiced`.
-//! - Multi-image CAS & warm import lifecycle: `image import --warm`, `sandbox fork`,
-//!   `image ls`, `image inspect`, `image rm`, and `image gc`.
-//!
-//! Skips gracefully when `/dev/kvm`, verified offline assets, `firecracker`, or `pumiced` are
-//! unavailable so non-KVM CI remains green.
-
 #[cfg(test)]
 mod tests {
     use std::fs::{self, OpenOptions};
@@ -395,7 +381,6 @@ mod tests {
         let created: Value = serde_json::from_slice(&create_out.stdout).unwrap();
         let sb_id = created["sandbox"]["id"].as_str().unwrap().to_string();
 
-        // 1. Start a named persistent PTY session over a real host PTY and detach via SIGINT.
         let (master1, slave1) = open_host_pty(80, 24);
         let mut child_run = Command::new(pumice_bin())
             .arg("--socket")
@@ -419,8 +404,6 @@ mod tests {
             .expect("spawn pumice sandbox run -it --session");
         let run_pid = i32::try_from(child_run.id().expect("child_run pid")).unwrap();
 
-        // Give `/bin/sh` a brief moment inside the guest PTY, then execute a command whose
-        // source text does not contain the literal output needle (`BEFORE_DETACH`).
         tokio::time::sleep(Duration::from_millis(200)).await;
         write_pty_all(
             &master1,
@@ -446,7 +429,6 @@ mod tests {
         assert!(detach_banner.contains("detached from PTY session 'dev'"));
         drop(master1);
 
-        // 2. Poll `pumice sandbox sessions --json` until DETACHED, and verify human table too.
         let mut detached_ok = false;
         for _ in 0..40 {
             let sess_out = run_pumice(
@@ -475,7 +457,6 @@ mod tests {
         assert!(sess_human_str.contains("dev"), "{sess_human_str}");
         assert!(sess_human_str.contains("DETACHED"), "{sess_human_str}");
 
-        // Sandbox stays READY while session is detached so non-interactive `run` works.
         let ready_out = run_pumice(
             &daemon.socket_path,
             &[
@@ -492,7 +473,6 @@ mod tests {
         assert!(ready_out.status.success());
         assert!(String::from_utf8_lossy(&ready_out.stdout).contains("STILL_READY"));
 
-        // 3. Reattach via `pumice sandbox attach`, verify scrollback replay, resize, env, and exit.
         let (master2, slave2) = open_host_pty(120, 40);
         let mut child_attach = Command::new(pumice_bin())
             .arg("--socket")
@@ -537,7 +517,6 @@ mod tests {
         );
         drop(master2);
 
-        // 4. Session transitions to EXITED, then `close-session` removes it.
         let mut exited_ok = false;
         for _ in 0..40 {
             let sess_out = run_pumice(
@@ -577,8 +556,6 @@ mod tests {
         let after_json: Value = serde_json::from_slice(&after_close.stdout).unwrap();
         assert_eq!(after_json["sessions"].as_array().unwrap().len(), 0);
 
-        // 5. Start a long-lived named detached PTY session and exercise `pumice_pty_session_list`
-        //    and `pumice_pty_session_close` over real `pumice mcp` against this live `pumiced`.
         let (master3, slave3) = open_host_pty(80, 24);
         let mut child_live_mcp = Command::new(pumice_bin())
             .arg("--socket")
@@ -755,7 +732,6 @@ mod tests {
         fs::write(&secret_path, "sk-live-initial-secret-001\n").unwrap();
         fs::set_permissions(&secret_path, fs::Permissions::from_mode(0o600)).unwrap();
 
-        // 1. Create a baseline sandbox and warm checkpoint, then remove the base sandbox.
         let base_out = run_pumice(
             &daemon.socket_path,
             &["--json", "sandbox", "create", "--name", "hotreload-base"],
@@ -794,7 +770,6 @@ mod tests {
             run_pumice(&daemon.socket_path, &["sandbox", "rm", &base_id, "--force"]).await;
         assert!(rm_base.status.success());
 
-        // 2. Fork a sandbox with initial networking and a host-side `file:` secret placeholder.
         let initial_secret_spec = format!("API_KEY=file:{}@api.openai.com", secret_path.display());
         let fork_out = run_pumice(
             &daemon.socket_path,
@@ -839,8 +814,6 @@ mod tests {
         );
         assert_ne!(placeholder, "sk-live-initial-secret-001");
 
-        // 3. Launch detached named persistent PTY session `hotreload`, verify live command
-        //    execution (and zero-trust placeholder env), then detach via SIGINT.
         let (master1, slave1) = open_host_pty(80, 24);
         let mut child_run = Command::new(pumice_bin())
             .arg("--socket")
@@ -919,7 +892,6 @@ mod tests {
             "session 'hotreload' never reached DETACHED state"
         );
 
-        // 4. CLI `pumice sandbox update-network` adds a second allowlist host (`--json` check).
         let two_host_secret_spec = format!(
             "API_KEY=file:{}@api.openai.com,api.anthropic.com",
             secret_path.display()
@@ -961,7 +933,6 @@ mod tests {
             json!(["api.openai.com:443", "api.anthropic.com:443"])
         );
 
-        // 5. CLI `pumice sandbox reload-secrets` with updated secret file content (`--json` check).
         fs::write(&secret_path, "sk-live-rotated-cli-002\n").unwrap();
         let reload_cli_out = run_pumice(
             &daemon.socket_path,
@@ -985,8 +956,6 @@ mod tests {
             json!(["api.openai.com:443", "api.anthropic.com:443"])
         );
 
-        // 6. Spawn `pumice mcp` and invoke `sandbox_update_network` + `sandbox_reload_secrets`
-        //    over stdio JSON-RPC against the same live sandbox.
         fs::write(&secret_path, "sk-live-rotated-mcp-003\n").unwrap();
         let mut mcp_child = Command::new(pumice_bin())
             .arg("--socket")
@@ -1051,8 +1020,6 @@ mod tests {
             mcp_resps.push(parsed);
         }
 
-        // Rotate the secret file again AFTER `sandbox_update_network` so `sandbox_reload_secrets`
-        // over MCP must re-read newly updated secret bytes from disk.
         fs::write(&secret_path, "sk-live-rotated-mcp-004\n").unwrap();
 
         for req in [
@@ -1163,8 +1130,6 @@ mod tests {
             "get_human_str={get_human_str}"
         );
 
-        // 7. Reattach to `hotreload` via `pumice sandbox attach`, verify the PTY session
-        //    survived all CLI & MCP hot-reloads, and exit cleanly.
         let (master2, slave2) = open_host_pty(110, 32);
         let mut child_attach = Command::new(pumice_bin())
             .arg("--socket")
@@ -1254,7 +1219,6 @@ mod tests {
         .await;
         assert!(rm_cp.status.success());
 
-        // 8. Verify graceful SIGTERM teardown of `pumiced`.
         let term_status = daemon.shutdown_gracefully().await;
         assert!(
             term_status.success(),
@@ -1438,7 +1402,6 @@ mod tests {
         let daemon = LiveDaemonGuard::spawn(&assets_dir, &fc_bin, &pumiced_bin).await;
         let images_dir = work.path().join("images");
 
-        // 1. Import `app-v1` with `--warm` against real `pumiced`.
         let imp1 = run_pumice(
             &daemon.socket_path,
             &[
@@ -1475,8 +1438,6 @@ mod tests {
             .to_string();
         assert!(warm_cp_id.starts_with("cp-"), "warm_cp_id={warm_cp_id}");
 
-        // Fork a live KVM sandbox from the warm imported-image C0 checkpoint and verify baked
-        // WORKDIR & ENV inside the real guest.
         let fork_out = run_pumice(
             &daemon.socket_path,
             &[
@@ -1524,7 +1485,6 @@ mod tests {
         .await;
         assert!(rm_cp.status.success());
 
-        // 2. Import `app-v2` sharing `/opt/shared.bin` + busybox + musl loader -> CAS dedup savings!
         let imp2 = run_pumice_local(&[
             "--json",
             "image",
@@ -1551,7 +1511,6 @@ mod tests {
             "expected CAS dedup savings: {imp2_json}"
         );
 
-        // 3. `pumice image ls` (JSON + human)
         let ls_json_out = run_pumice_local(&[
             "--json",
             "image",
@@ -1575,7 +1534,6 @@ mod tests {
         assert!(ls_human_str.contains("app-v1"), "{ls_human_str}");
         assert!(ls_human_str.contains("app-v2"), "{ls_human_str}");
 
-        // 4. `pumice image inspect app-v2` (JSON + human)
         let insp_json_out = run_pumice_local(&[
             "--json",
             "image",
@@ -1605,8 +1563,6 @@ mod tests {
         let insp_human_str = String::from_utf8_lossy(&insp_human.stdout);
         assert!(insp_human_str.contains("CAS Shared:"), "{insp_human_str}");
 
-        // 5. Remove `app-v1` and run `pumice image gc` -> reclaims unique_v1 blobs while keeping
-        //    shared + unique_v2 blobs intact.
         let rm_img = run_pumice_local(&[
             "--json",
             "image",
@@ -1639,7 +1595,6 @@ mod tests {
         assert_eq!(gc_json["remaining_images"], 1);
         assert!(gc_json["remaining_blobs"].as_u64().unwrap() > 0);
 
-        // Second `image gc` (human output) is idempotent with 0 blobs removed.
         let gc_human =
             run_pumice_local(&["image", "gc", "--images-dir", images_dir.to_str().unwrap()]).await;
         assert!(gc_human.status.success());
@@ -1649,7 +1604,6 @@ mod tests {
             String::from_utf8_lossy(&gc_human.stdout)
         );
 
-        // `app-v2` remains inspectable after `app-v1` removal and GC.
         let insp_after = run_pumice_local(&[
             "--json",
             "image",

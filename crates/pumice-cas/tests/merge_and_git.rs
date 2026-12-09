@@ -88,7 +88,6 @@ mod tests {
         store.fork_branch(&main_b, &agent_a).expect("fork a");
         store.fork_branch(&main_b, &agent_b).expect("fork b");
 
-        // Agent A modifies `a.txt` only.
         write_file(&ws, "a.txt", b"from a\n");
         let ca = store
             .commit_directory(
@@ -99,7 +98,6 @@ mod tests {
             )
             .expect("commit a");
 
-        // Agent B modifies `b.txt` only (from base).
         fs::remove_file(ws.join("a.txt")).expect("rm a");
         write_file(&ws, "b.txt", b"from b\n");
         let _cb = store
@@ -111,7 +109,6 @@ mod tests {
             )
             .expect("commit b");
 
-        // Fast-forward main -> agent/a.
         let ff = store
             .merge_branches(
                 &main_b,
@@ -122,7 +119,6 @@ mod tests {
             .expect("ff merge");
         assert_eq!(ff, BranchMergeOutcome::FastForwarded { commit: ca.commit });
 
-        // Clean 3-way merge of agent/b into main creates 2-parent merge commit.
         let merged = store
             .merge_branches(
                 &main_b,
@@ -144,7 +140,6 @@ mod tests {
         let merge_commit = store.get_commit(merge_commit_id).expect("get merge commit");
         assert_eq!(merge_commit.parents.len(), 2);
 
-        // Test ModifyModify, ModifyDelete, AddAdd, and PathPrefixConflict in 3-way merge.
         let ws_base = tmp.path().join("ws_base_conflict");
         let ws_ours = tmp.path().join("ws_ours");
         let ws_theirs = tmp.path().join("ws_theirs");
@@ -226,7 +221,6 @@ mod tests {
             .snapshot_directory(&host_dir, &IngestOptions::default())
             .expect("base snapshot");
 
-        // Agent produces target tree modifying `agent.txt` and `shared.txt`.
         let agent_ws = tmp.path().join("agent_ws");
         write_file(&agent_ws, "agent.txt", b"agent updated\n");
         write_file(&agent_ws, "user.txt", b"user original\n");
@@ -235,11 +229,9 @@ mod tests {
             .snapshot_directory(&agent_ws, &IngestOptions::default())
             .expect("target snapshot");
 
-        // User edits both `user.txt` (disjoint) and `shared.txt` (conflicting) on host.
         write_file(&host_dir, "user.txt", b"user local wip\n");
         write_file(&host_dir, "shared.txt", b"user conflicting edit\n");
 
-        // Dry-run plan reports exact conflict vs non-conflicting drift without touching host.
         let plan = store
             .plan_merge_back(
                 base.tree,
@@ -255,7 +247,6 @@ mod tests {
         assert_eq!(plan.non_conflicting_drift[0].path.as_str(), "user.txt");
         assert!(plan.patch.contains("+agent updated"));
 
-        // FailOnConflict aborts BEFORE modifying even clean `agent.txt`.
         let err = store
             .merge_back_to_directory(
                 base.tree,
@@ -274,10 +265,8 @@ mod tests {
             "aborted merge-back must not partially write clean files"
         );
 
-        // Resolve `shared.txt` back to base, keeping disjoint local edit in `user.txt`.
         write_file(&host_dir, "shared.txt", b"shared original\n");
 
-        // FailOnAnyDrift still blocks on `user.txt`.
         let strict_opts = MergeBackOptions {
             drift_policy: DriftPolicy::FailOnAnyDrift,
             ..MergeBackOptions::default()
@@ -287,7 +276,6 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, CasError::HostDrift { .. }), "err={err}");
 
-        // Default FailOnConflict applies agent changes and PRESERVES user's local `user.txt`!
         let res = store
             .merge_back_to_directory(
                 base.tree,
@@ -333,7 +321,6 @@ mod tests {
             Some(snap.git_status.head_oid.as_str())
         );
 
-        // Prepare agent target tree in an isolated directory (edit app.rs, delete obsolete.txt, add script).
         let agent_dir = tmp.path().join("agent_run");
         store
             .checkout_tree(
@@ -365,7 +352,6 @@ mod tests {
             )
             .expect("commit agent");
 
-        // Dirty the user's active main worktree to prove NewBranchCommit leaves it 100% untouched!
         write_file(&repo, "user_uncommitted.txt", b"do not touch me\n");
         let status_before = inspect_git_repo(&repo).expect("inspect before");
         assert!(!status_before.is_clean);
@@ -392,7 +378,6 @@ mod tests {
         assert!(git_res.commit_oid.is_some());
         assert!(git_res.patch.contains("+    println!(\"v2 from agent\");"));
 
-        // User's active worktree and HEAD are completely untouched.
         assert_eq!(
             fs::read_to_string(repo.join("src/app.rs")).expect("read main app.rs"),
             "fn main() {\n    println!(\"v1\");\n}\n"
@@ -406,7 +391,6 @@ mod tests {
             snap.git_status.head_oid
         );
 
-        // No temporary worktrees left behind.
         let wt_list = run_git(&repo, &["worktree", "list", "--porcelain"]);
         assert_eq!(
             wt_list.matches("worktree ").count(),
@@ -414,7 +398,6 @@ mod tests {
             "expected temp worktree cleaned up:\n{wt_list}"
         );
 
-        // Verify new review branch contains exact changes.
         let diff_names = run_git(
             &repo,
             &["diff", "--name-status", "main..pumice/agent-fix-1"],
@@ -426,7 +409,6 @@ mod tests {
         );
         assert!(diff_names.contains("M\tsrc/app.rs"), "diff={diff_names}");
 
-        // Refuses to overwrite existing Git branch.
         let dup_err = store
             .merge_back_to_git(
                 snap.commit.snapshot.tree,
@@ -447,7 +429,6 @@ mod tests {
             "err={dup_err}"
         );
 
-        // WorkingTree mode rejects dirty tree under AllowDirtyWorktree::No.
         let dirty_err = store
             .merge_back_to_git(
                 snap.commit.snapshot.tree,
@@ -461,7 +442,6 @@ mod tests {
             .unwrap_err();
         assert!(matches!(dirty_err, CasError::Git { .. }), "err={dirty_err}");
 
-        // Clean the worktree and apply in WorkingTree mode for manual `git diff` review.
         fs::remove_file(repo.join("user_uncommitted.txt")).expect("remove wip");
         let wt_res = store
             .merge_back_to_git(
@@ -497,7 +477,6 @@ mod tests {
             .snapshot_git_repo(&repo, &cas_main, CommitOptions::new("base"))
             .expect("snapshot");
 
-        // Advance `main` in the host Git repo by modifying `src/app.rs` directly.
         write_file(
             &repo,
             "src/app.rs",
@@ -518,7 +497,6 @@ mod tests {
             ],
         );
 
-        // Agent also modifies `src/app.rs` relative to old `snap`.
         let agent_dir = tmp.path().join("agent");
         store
             .checkout_tree(
@@ -536,8 +514,6 @@ mod tests {
             .snapshot_directory(&agent_dir, &IngestOptions::default())
             .expect("agent snap");
 
-        // Merging against current HEAD (which drifted on `src/app.rs`) must fail with HostDrift
-        // AND atomically clean up both the temp worktree and the aborted branch!
         let aborted_branch = BranchName::parse("pumice/aborted-branch").expect("branch");
         let err = store
             .merge_back_to_git(
@@ -556,7 +532,6 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, CasError::HostDrift { .. }), "err={err}");
 
-        // Verify aborted branch does not exist and no extra worktree lingers.
         let branches = run_git(&repo, &["branch", "--list", "pumice/aborted-branch"]);
         assert!(
             branches.trim().is_empty(),

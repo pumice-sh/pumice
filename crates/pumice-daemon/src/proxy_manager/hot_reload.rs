@@ -1,5 +1,3 @@
-//! Zero-downtime network policy hot-reload, secret rotation, and rollback snapshot restoration.
-
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
@@ -95,8 +93,6 @@ impl ProxyManager {
             return Ok(None);
         }
 
-        // Listener was replaced (only possible when previous listener had no MITM CA). Re-bind a
-        // matching non-MITM listener and restore the prior profile/config atomically.
         let mut builder =
             ProxyServer::builder_with_registry(proxy_id.clone(), self.registry.clone());
         builder

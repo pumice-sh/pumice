@@ -29,7 +29,6 @@ use pumice_proto::wire::{
     PROTOCOL_VERSION, Ping, Pong, PtyResize,
 };
 
-// Shared CI runners can stall >20s under parallel disk I/O contention.
 const IO_WAIT_TIMEOUT: Duration = Duration::from_secs(30);
 
 struct TestHarness {
@@ -108,7 +107,6 @@ impl TestHarness {
             data_rx: Vec::new(),
         };
 
-        // Expect initial AgentReady on Port 0 with epoch_id = 0, req_id = 0.
         let ready_frame = harness.recv_ctrl(IO_WAIT_TIMEOUT);
         assert_eq!(ready_frame.header.msg_type, MsgType::AgentReady);
         assert_eq!(ready_frame.header.epoch_id, 0);
@@ -124,7 +122,6 @@ impl TestHarness {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let proxy_port = listener.local_addr().unwrap().port();
         let proxy_raw_fd = listener.as_raw_fd();
-        // Clear FD_CLOEXEC so the child agent inherits the pre-bound listener socket.
         // SAFETY: `proxy_raw_fd` is a valid open socket owned by `listener`.
         unsafe {
             let flags = libc::fcntl(proxy_raw_fd, libc::F_GETFD);
@@ -302,7 +299,6 @@ fn exec_streams_stdout_stderr_env_cwd_and_exit() {
     assert_eq!(exit.signal, 0);
     assert_eq!(exit.status, ExecExitStatus::Exited);
 
-    // Drain Port 1 frames until both stdout and stderr EOF are observed.
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
     let mut out_eof = false;
@@ -337,7 +333,6 @@ fn exec_streams_stdout_stderr_env_cwd_and_exit() {
     assert!(out_str.contains("val=pumice_ok"), "stdout was: {out_str:?}");
     assert_eq!(err_str, "err-line\n");
 
-    // Non-existent binary returns SpawnError cleanly.
     let bad = ExecStart {
         argv: vec!["/nonexistent/pumice_binary_xyz".into()],
         cwd: String::new(),
@@ -358,8 +353,6 @@ fn exec_streams_stdout_stderr_env_cwd_and_exit() {
 fn exec_cancel_during_stdout_flood_never_blocks_port0() {
     let mut h = TestHarness::spawn("cancel-flood");
 
-    // Flood stdout heavily while intentionally NOT reading Port 1 at all!
-    // Also spawn a child pipeline so we verify the entire process group is killed.
     let req = ExecStart {
         argv: vec![
             "/bin/sh".into(),
@@ -376,10 +369,8 @@ fn exec_cancel_during_stdout_flood_never_blocks_port0() {
     };
     h.send_ctrl(&Frame::new(MsgType::ExecStart, FLAG_NONE, 5, 200, req.encode().unwrap()).unwrap());
 
-    // Let stdout flood fill Port 1 socket buffer and agent's high-water mark.
     std::thread::sleep(Duration::from_millis(120));
 
-    // Port 0 Ping MUST still answer immediately with zero head-of-line blocking!
     let ping_start = Instant::now();
     h.send_ctrl(
         &Frame::new(
@@ -400,7 +391,6 @@ fn exec_cancel_during_stdout_flood_never_blocks_port0() {
         ping_start.elapsed()
     );
 
-    // Send ExecCancel on Port 0 without ever draining Port 1.
     let cancel_start = Instant::now();
     h.send_ctrl(
         &Frame::new(
@@ -457,8 +447,6 @@ fn background_daemon_survives_main_exit_and_orphans_are_reaped() {
     let pid_file = h._dir.path().join("daemon.pid");
     let pid_file_str = pid_file.to_str().unwrap().to_string();
 
-    // Case 1: Detached daemon that INHERITS stdout/stderr (tests 50ms drain grace + non-kill
-    // survival).
     let cmd = format!("(sleep 15) & echo $! > {pid_file_str}; echo main-done");
     let req = ExecStart {
         argv: vec!["/bin/sh".into(), "-c".into(), cmd],
@@ -487,7 +475,6 @@ fn background_daemon_survives_main_exit_and_orphans_are_reaped() {
         .trim()
         .parse()
         .unwrap();
-    // Verify the detached daemon survived!
     // SAFETY: kill(pid, 0) checks process existence without sending a signal.
     let daemon_alive = unsafe { libc::kill(daemon_pid, 0) };
     assert_eq!(
@@ -495,13 +482,11 @@ fn background_daemon_survives_main_exit_and_orphans_are_reaped() {
         "detached daemon {daemon_pid} should still be alive"
     );
 
-    // Clean up the daemon and verify subreaper reaps it cleanly (no zombie left behind).
     // SAFETY: terminating our own test sleep process.
     unsafe {
         libc::kill(daemon_pid, libc::SIGKILL);
     }
 
-    // Trigger an event-loop turn and check /proc/<daemon_pid>/stat disappears (reaped, not Z).
     let reap_deadline = Instant::now() + Duration::from_secs(2);
     loop {
         let proc_stat = PathBuf::from(format!("/proc/{daemon_pid}/stat"));
@@ -516,7 +501,6 @@ fn background_daemon_survives_main_exit_and_orphans_are_reaped() {
         std::thread::sleep(Duration::from_millis(15));
     }
 
-    // Case 2: Spawn multiple short-lived orphaned grandchildren and verify all are reaped.
     let orphan_pids_file = h._dir.path().join("orphans.pids");
     let orphan_cmd = format!(
         "for i in 1 2 3; do (sleep 0.05) </dev/null >/dev/null 2>&1 & echo $! >> {}; done",
@@ -567,7 +551,6 @@ fn background_daemon_survives_main_exit_and_orphans_are_reaped() {
 fn copy_single_file_and_tar_gz_roundtrip_and_safety() {
     let mut h = TestHarness::spawn("copy-roundtrip");
 
-    // 1. Large single-file CopyToSandbox (>300 KiB to exercise FlowCredit replenishment).
     let payload: Vec<u8> = (0usize..(320 * 1024))
         .map(|i| u8::try_from(i % 251).unwrap())
         .collect();
@@ -638,10 +621,8 @@ fn copy_single_file_and_tar_gz_roundtrip_and_safety() {
         0o755
     );
 
-    // Drain any trailing FlowCredit frames from Port 1 before next test.
     while h.try_recv_data(Duration::from_millis(20)).is_some() {}
 
-    // 2. Single-file CopyFromSandbox with small initial credit (tests outbound FlowCredit gating).
     let start_dl = CopyStart {
         direction: CopyDirection::GuestToHost,
         format: CopyFormat::SingleFile,
@@ -675,7 +656,6 @@ fn copy_single_file_and_tar_gz_roundtrip_and_safety() {
         if (cf.header.flags & FLAG_EOF) != 0 {
             dl_eof = true;
         } else {
-            // Replenish credit back to agent.
             h.send_data(
                 &Frame::new(
                     MsgType::FlowCredit,
@@ -695,7 +675,6 @@ fn copy_single_file_and_tar_gz_roundtrip_and_safety() {
     assert_eq!(dl_done.bytes_transferred, payload.len() as u64);
     assert_eq!(downloaded, payload);
 
-    // 3. TarGz archive CopyToSandbox -> CopyFromSandbox round-trip.
     let mut tar_gz_bytes = Vec::new();
     {
         let enc = GzEncoder::new(&mut tar_gz_bytes, Compression::fast());
@@ -759,7 +738,6 @@ fn copy_single_file_and_tar_gz_roundtrip_and_safety() {
         b"beta content"
     );
 
-    // Download the directory back as TarGz and verify contents.
     h.send_ctrl(
         &Frame::new(
             MsgType::CopyStart,
@@ -817,7 +795,6 @@ fn copy_single_file_and_tar_gz_roundtrip_and_safety() {
         ]
     );
 
-    // 4. Path traversal must be rejected.
     h.send_ctrl(
         &Frame::new(
             MsgType::CopyStart,
@@ -847,7 +824,6 @@ fn copy_single_file_and_tar_gz_roundtrip_and_safety() {
 fn malformed_wire_frames_resync_without_crashing_agent() {
     let mut h = TestHarness::spawn("malformed-resync");
 
-    // Inject garbage bytes directly onto Port 0, followed immediately by a valid Ping.
     let ping = Frame::new(
         MsgType::Ping,
         FLAG_NONE,
@@ -860,7 +836,6 @@ fn malformed_wire_frames_resync_without_crashing_agent() {
     stream_bytes.extend_from_slice(&ping.encode().unwrap());
     h.ctrl.write_all(&stream_bytes).unwrap();
 
-    // Expect Error(InvalidFrame) followed by valid Pong!
     let mut saw_error = false;
     let mut saw_pong = false;
     let deadline = Instant::now() + Duration::from_secs(2);
@@ -889,12 +864,10 @@ fn malformed_wire_frames_resync_without_crashing_agent() {
 fn proxy_tunnel_multiplexes_tcp_enforces_credit_and_fail_closed() {
     let (mut h, proxy_port) = TestHarness::spawn_with_proxy("tunnel");
 
-    // Advance epoch to 3 via Ping.
     h.send_ctrl(&Frame::new(MsgType::Ping, FLAG_NONE, 3, 1, Ping { nonce: 11 }.encode()).unwrap());
     let pong = h.recv_ctrl(Duration::from_secs(2));
     assert_eq!(pong.header.epoch_id, 3);
 
-    // Connect two concurrent TCP clients to the agent's loopback proxy listener.
     let mut c1 = TcpStream::connect(("127.0.0.1", proxy_port)).unwrap();
     c1.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
     let mut c2 = TcpStream::connect(("127.0.0.1", proxy_port)).unwrap();
@@ -916,7 +889,6 @@ fn proxy_tunnel_multiplexes_tcp_enforces_credit_and_fail_closed() {
     let conn2 = opens[1].conn_id;
     assert_ne!(conn1, conn2);
 
-    // Fail-closed: deny conn2 with NetClose(PolicyDenied).
     h.send_data(
         &Frame::new(
             MsgType::NetClose,
@@ -937,7 +909,6 @@ fn proxy_tunnel_multiplexes_tcp_enforces_credit_and_fail_closed() {
     let c2_read = c2.read(&mut tmp);
     assert!(matches!(c2_read, Ok(0) | Err(_)));
 
-    // Allow conn1 with NetOpenAck and send HTTP request + EOF.
     h.send_data(
         &Frame::new(
             MsgType::NetOpenAck,
@@ -973,8 +944,6 @@ fn proxy_tunnel_multiplexes_tcp_enforces_credit_and_fail_closed() {
     }
     assert_eq!(req_seen, req);
 
-    // Stream a >300 KiB response back to guest, respecting guest's initial_credit via credit
-    // replenishments sent by the agent.
     let resp_payload: Vec<u8> = (0usize..(320 * 1024))
         .map(|i| u8::try_from(i % 251).unwrap())
         .collect();
@@ -1028,7 +997,6 @@ fn proxy_tunnel_multiplexes_tcp_enforces_credit_and_fail_closed() {
     assert_eq!(got, resp_payload);
     assert!(saw_credit_replenish);
 
-    // Stale epoch close check: open a third client at epoch 3, then send Ping at epoch 4.
     let mut c3 = TcpStream::connect(("127.0.0.1", proxy_port)).unwrap();
     c3.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
     let mut open3 = None;
@@ -1055,8 +1023,6 @@ fn proxy_tunnel_handles_rst_at_zero_credit_without_spinning_and_streams_upload()
 
     let (mut h, proxy_port) = TestHarness::spawn_with_proxy("tunnel-rst-upload");
 
-    // 1. Open c1 with tiny 16-byte tx credit, exhaust tx_credit to 0, then trigger TCP RST via
-    //    SO_LINGER=0 and assert agent sends NetClose(Reset) without spinning and stays responsive.
     let c1 = TcpStream::connect(("127.0.0.1", proxy_port)).unwrap();
     let f1 = h.try_recv_data(Duration::from_secs(2)).unwrap();
     let open1 = NetOpen::decode(&f1.payload).unwrap();
@@ -1082,7 +1048,6 @@ fn proxy_tunnel_handles_rst_at_zero_credit_without_spinning_and_streams_upload()
     let nd1 = NetData::decode(&first_data.payload).unwrap();
     assert_eq!(nd1.data.len(), 16);
 
-    // Trigger immediate RST on c1 while agent's tx_credit == 0.
     let linger = libc::linger {
         l_onoff: 1,
         l_linger: 0,
@@ -1107,7 +1072,6 @@ fn proxy_tunnel_handles_rst_at_zero_credit_without_spinning_and_streams_upload()
     assert_eq!(close_msg.conn_id, open1.conn_id);
     assert_eq!(close_msg.reason, NetCloseReason::Reset);
 
-    // Port 0 Ping must still respond promptly (zero busy-spin).
     h.send_ctrl(
         &Frame::new(
             MsgType::Ping,
@@ -1121,7 +1085,6 @@ fn proxy_tunnel_handles_rst_at_zero_credit_without_spinning_and_streams_upload()
     let pong = h.recv_ctrl(Duration::from_secs(2));
     assert_eq!(Pong::decode(&pong.payload).unwrap().nonce, 777);
 
-    // 2. Stream a >300 KiB upload from guest -> host with incremental credit replenishment.
     let mut c2 = TcpStream::connect(("127.0.0.1", proxy_port)).unwrap();
     let f2 = h.try_recv_data(Duration::from_secs(2)).unwrap();
     let open2 = NetOpen::decode(&f2.payload).unwrap();
@@ -1208,7 +1171,6 @@ fn exec_pty_interactive_stdin_resize_and_merged_output() {
     };
     h.send_ctrl(&Frame::new(MsgType::ExecStart, FLAG_NONE, 1, 700, req.encode().unwrap()).unwrap());
 
-    // Wait for initial `stty size` ("30 90") and merged stderr ("err-via-tty") on ExecStdout.
     let mut out = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
@@ -1227,7 +1189,6 @@ fn exec_pty_interactive_stdin_resize_and_merged_output() {
         }
     }
 
-    // Live-resize PTY on Port 0, then Ping/Pong barrier to ensure TIOCSWINSZ ran before stdin.
     h.send_ctrl(
         &Frame::new(
             MsgType::PtyResize,
@@ -1257,7 +1218,6 @@ fn exec_pty_interactive_stdin_resize_and_merged_output() {
     assert_eq!(pong.header.msg_type, MsgType::Pong);
     assert_eq!(Pong::decode(&pong.payload).unwrap().nonce, 99);
 
-    // Send interactive stdin on Port 1 to unblock `read line`.
     h.send_data(
         &Frame::new(
             MsgType::ExecStdin,
@@ -1309,7 +1269,6 @@ fn exec_pty_interactive_stdin_resize_and_merged_output() {
     assert!(text.contains("got:hello-pty"), "output was: {text:?}");
     assert!(text.contains("48 132"), "resized stty missing: {text:?}");
 
-    // PtyResize for an unknown exec_id returns NotFound.
     h.send_ctrl(
         &Frame::new(
             MsgType::PtyResize,
@@ -1337,7 +1296,6 @@ fn exec_pty_interactive_stdin_resize_and_merged_output() {
 fn exec_non_pty_stdin_pipe_and_pty_eof_work_cleanly() {
     let mut h = TestHarness::spawn("stdin-both");
 
-    // 1. Non-PTY fast path (`tty: false`) with streaming ExecStdin + EOF to `cat`.
     let non_pty = ExecStart {
         argv: vec!["/bin/cat".into()],
         cwd: String::new(),
@@ -1357,7 +1315,6 @@ fn exec_non_pty_stdin_pipe_and_pty_eof_work_cleanly() {
         .unwrap(),
     );
 
-    // Verify PtyResize against non-PTY session returns InvalidArgument.
     h.send_ctrl(
         &Frame::new(
             MsgType::PtyResize,
@@ -1443,7 +1400,6 @@ fn exec_non_pty_stdin_pipe_and_pty_eof_work_cleanly() {
     assert!(out_eof && err_eof);
     assert_eq!(non_pty_out, b"alpha-beta\n");
 
-    // 2. PTY mode (`tty: true`) with `ExecStdin { eof: true }` terminating `cat`.
     let pty_cat = ExecStart {
         argv: vec!["/bin/cat".into()],
         cwd: String::new(),
@@ -1531,7 +1487,6 @@ fn exec_large_stdin_pipeline_buffers_and_flushes_cleanly() {
     };
     h.send_ctrl(&Frame::new(MsgType::ExecStart, FLAG_NONE, 1, 850, req.encode().unwrap()).unwrap());
 
-    // Send 160 KiB (> 64 KiB Linux pipe capacity) in 32 KiB chunks to exercise EPOLLOUT queuing.
     let payload: Vec<u8> = (0usize..(160 * 1024))
         .map(|i| u8::try_from((i * 13 + 5) % 251).unwrap())
         .collect();
@@ -1609,7 +1564,6 @@ fn exec_pty_flood_never_blocks_port0_and_cancels_cleanly() {
 
     std::thread::sleep(Duration::from_millis(100));
 
-    // Port 0 PtyResize + Ping must succeed immediately while PTY output is flooding Port 1.
     h.send_ctrl(
         &Frame::new(
             MsgType::PtyResize,
@@ -1700,8 +1654,6 @@ fn exec_pty_raw_mode_passes_ctrl_d_and_delivers_sigwinch() {
         }
     }
 
-    // Resize PTY while raw mode is active -> delivers SIGWINCH to the foreground process group;
-    // Ping/Pong barrier ensures TIOCSWINSZ completed before sending raw bytes.
     h.send_ctrl(
         &Frame::new(
             MsgType::PtyResize,
@@ -1731,7 +1683,6 @@ fn exec_pty_raw_mode_passes_ctrl_d_and_delivers_sigwinch() {
     assert_eq!(pong.header.msg_type, MsgType::Pong);
     assert_eq!(Pong::decode(&pong.payload).unwrap().nonce, 77);
 
-    // Send 4 bytes containing literal Ctrl-D (0x04): raw mode must pass 0x04 verbatim.
     h.send_data(
         &Frame::new(
             MsgType::ExecStdin,
@@ -1802,14 +1753,12 @@ fn exec_stdin_overflow_reports_resource_exhausted_instead_of_hanging() {
     };
     h.send_ctrl(&Frame::new(MsgType::ExecStart, FLAG_NONE, 1, 960, req.encode().unwrap()).unwrap());
 
-    // Ensure child has started and stdin pipe is open.
     h.send_ctrl(&Frame::new(MsgType::Ping, FLAG_NONE, 1, 961, Ping { nonce: 7 }.encode()).unwrap());
     assert_eq!(
         h.recv_ctrl(Duration::from_secs(2)).header.msg_type,
         MsgType::Pong
     );
 
-    // Send 6 x 200 KiB = 1.2 MiB while child is sleeping (exceeds 1 MiB MAX_STDIN_BUFFER).
     let chunk = vec![0x42u8; 200 * 1024];
     for i in 0..6 {
         h.send_data(
