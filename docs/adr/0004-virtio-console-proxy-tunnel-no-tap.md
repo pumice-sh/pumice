@@ -5,7 +5,7 @@ date: 2026-11-28
 
 # Zero-root guest-to-host proxy tunnel over VirtioConsole without TAP or virtio-net
 
-Pumice routes guest outbound proxy traffic to the host-side `pumice-proxy` by multiplexing loopback TCP connections (`127.0.0.1:<proxy_port>` inside the guest) over the existing `VirtioConsole` Port 1 data channel (`NetOpen`, `NetOpenAck`, `NetData`, and `NetClose` wire frames) rather than attaching `virtio-net` and host TAP devices. This design provides zero-trust egress filtering and host-side secret placeholder injection for unprivileged users with no `root` or `CAP_NET_ADMIN`, no extra VirtIO devices or Firecracker seccomp changes, and no impact on `<1 ms` in-place `PUT /vm/rollback`.
+Pumice routes guest outbound proxy traffic to the host-side `pumice-proxy` by multiplexing loopback TCP connections (`127.0.0.1:<proxy_port>` inside the guest) over the existing `VirtioConsole` Port 1 data channel (`NetOpen`, `NetOpenAck`, `NetData`, and `NetClose` wire frames) instead of attaching `virtio-net` and host TAP devices. Unprivileged users get zero-trust egress filtering and host-side secret placeholder injection with no `root` or `CAP_NET_ADMIN`, no extra VirtIO devices or Firecracker seccomp changes, and no impact on `<1 ms` in-place `PUT /vm/rollback`.
 
 ## Considered options
 

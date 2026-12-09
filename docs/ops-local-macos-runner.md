@@ -8,10 +8,10 @@ To route PRs to a self-hosted runner instead of waiting in GitHub's hosted macOS
 
 `dockur/macos` requires `x86_64` `/dev/kvm` and `/dev/net/tun` inside Docker.
 
-- On **Proxmox LXC**, pass KVM through from the PVE host without rebuilding as a full VM (`pct set <ctid> -dev0 /dev/kvm,mode=0666` plus `mknod -m 666 /dev/kvm c 10 232` inside the running container if not rebooting) and use rootful Docker (`dockerd`).
-- On a **Proxmox KVM VM**, configure CPU type `host` with nested KVM enabled if needed, at least `8 GiB` RAM (`RAM_SIZE: "8G"`), and at least `80 GiB` disk (`DISK_SIZE: "80G"`).
+- **Proxmox LXC.** Use rootful Docker (`dockerd`) and pass `/dev/kvm` through from the PVE host with `pct set <ctid> -dev0 /dev/kvm,mode=0666`. If you do not want to reboot the container, also run `mknod -m 666 /dev/kvm c 10 232` inside it.
+- **Proxmox KVM VM.** Set CPU type to `host` with nested KVM enabled if needed. Allocate at least `8 GiB` RAM (`RAM_SIZE: "8G"`) and `80 GiB` disk (`DISK_SIZE: "80G"`).
 
-> Note: Apple's macOS EULA restricts running macOS to Apple-branded hardware. Use `dockur/macos` only for personal or homelab PR testing, and keep official release builds (`.github/workflows/release.yml`) on GitHub-hosted `macos-latest`.
+> **Licensing.** Apple's macOS EULA restricts running macOS to Apple-branded hardware. Use `dockur/macos` only for personal or homelab PR testing, and keep official release builds (`.github/workflows/release.yml`) on GitHub-hosted `macos-latest`.
 
 ## 1. Boot `dockur/macos` inside the KVM VM
 
@@ -23,9 +23,9 @@ services:
     container_name: pumice-macos-runner
     environment:
       VERSION: "15"
-      RAM_SIZE: "6G"
+      RAM_SIZE: "8G"
       CPU_CORES: "4"
-      DISK_SIZE: "64G"
+      DISK_SIZE: "80G"
     devices:
       - /dev/kvm
       - /dev/net/tun
@@ -38,11 +38,11 @@ services:
     restart: unless-stopped
 ```
 
-Start the container with `docker compose up -d` and complete initial macOS setup at `http://127.0.0.1:8006` over an SSH port-forward.
+Start the container with `docker compose up -d`, forward port `8006` over SSH, and complete the macOS setup wizard at `http://127.0.0.1:8006`.
 
 ## 2. Install Xcode CLT, `protoc`, Rust, and GitHub Actions runner (`osx-x64`)
 
-Run the following commands inside the macOS guest in Terminal or over SSH after enabling Remote Login. Because Homebrew dropped Intel (`x86_64`) macOS support, install the official prebuilt `protoc` directly into `/usr/local/bin`:
+Enable Remote Login in macOS, then run these commands inside the guest in Terminal or over SSH. Because Homebrew dropped Intel (`x86_64`) macOS support, install the official prebuilt `protoc` directly into `/usr/local/bin`:
 
 ```bash
 xcode-select --install
@@ -76,10 +76,10 @@ printf '%s\n' "$HOME/.cargo/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" > 
 
 ## 3. Enable the opt-in repository variable
 
-Once `dev-gtr7-macos-1` shows `Online` under GitHub Runners with labels `self-hosted`, `macOS`, `X64`, and `local`:
+After `dev-gtr7-macos-1` shows `Online` under GitHub Runners with labels `self-hosted`, `macOS`, `X64`, and `local`, enable the variable:
 
 ```bash
 gh variable set USE_LOCAL_MACOS_RUNNER --repo pumice-sh/pumice --body "true"
 ```
 
-When enabled, PRs opened by the repo owner route `macos-cli` to `[self-hosted, macOS, local]`, running native `x86_64` tests and `aarch64-apple-darwin` cross-checks. External fork PRs and `release.yml` remain on GitHub-hosted `macos-latest`.
+When `USE_LOCAL_MACOS_RUNNER` is `true`, PRs opened by the repo owner route `macos-cli` to `[self-hosted, macOS, local]` to run native `x86_64` tests and `aarch64-apple-darwin` cross-checks. External fork PRs and `release.yml` stay on GitHub-hosted `macos-latest`.

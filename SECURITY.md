@@ -4,8 +4,8 @@
 
 | Version | Supported |
 | --- | --- |
-| `0.5.x` | Yes |
-| `< 0.5` | No (upgrade to `0.5.x`) |
+| `0.8.x` | Yes |
+| `< 0.8` | No (upgrade to `0.8.x`) |
 
 ## Reporting a vulnerability
 
@@ -17,9 +17,9 @@ Include enough detail to reproduce the issue, such as the affected crate or comp
 
 ## Scope
 
-Security-sensitive areas in Pumice include the components below, which are detailed in the [security model](docs/security-model.md):
+The [security model](docs/security-model.md) covers four boundaries in Pumice:
 
-- **Guest-to-host isolation (`pumice-vmm`, `pumice-agent`).** Covers the KVM boundary, seccomp filters, cgroup v2 enforcement, and `VirtioConsole` framing.
-- **Host filesystem and CAS safety (`pumice-cas`, `pumice-disk`).** Covers path traversal and symlink escapes (`openat2` with `RESOLVE_BENEATH`), `.git` and host-RCE merge-back guards, and anti-poisoning CoW cache isolation.
-- **Zero-trust egress proxy (`pumice-proxy`).** Covers SSRF and private-IP blocking, L7 HTTP capability rules, `SecretVault` placeholder swapping, and response secret scrubbing.
-- **Daemon and remote MCP access control (`pumice-daemon`, `pumice-cli`).** Covers operator versus scoped agent bearer tokens, `/mcp` scope enforcement, and TLS certificate validation.
+- **Guest-to-host isolation (`pumice-vmm`, `pumice-agent`).** `pumice-vmm` and `pumice-agent` enforce the KVM boundary, seccomp filters, cgroup v2 limits, and `VirtioConsole` frame validation.
+- **Host filesystem and CAS safety (`pumice-cas`, `pumice-disk`).** `pumice-cas` and `pumice-disk` stop path traversal and symlink escapes using `openat2` with `RESOLVE_BENEATH`, guard `.git` and auto-executed workspace files during merge-back, and isolate CoW dependency caches per sandbox.
+- **Zero-trust egress proxy (`pumice-proxy`).** `pumice-proxy` blocks SSRF and private-IP routes, enforces L7 HTTP capability rules, swaps `SecretVault` placeholders on the host, and scrubs echoed secrets from responses.
+- **Daemon and remote MCP access control (`pumice-daemon`, `pumice-cli`).** `pumiced` and `pumice` separate operator tokens from scoped agent bearer tokens, enforce `/mcp` sandbox and branch bounds, and validate TLS certificates.

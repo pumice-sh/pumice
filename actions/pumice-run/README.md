@@ -1,8 +1,10 @@
 # `pumice-run` action
 
-Run untrusted pull-request builds, tests, or coding agents inside isolated KVM microVMs scheduled by `pumice-hub` with keyless GitHub Actions OIDC (`permissions: id-token: write`).
+Run pull-request builds, tests, or coding agents inside isolated KVM microVMs scheduled by `pumice-hub`, authenticating with keyless GitHub Actions OIDC instead of repository secrets.
 
-## Example for an external fork PR with zero secrets
+## Setup and quick start
+
+Register your repository's OIDC policy on `pumice-hub` with `pumice fleet oidc add`, grant `id-token: write` in your workflow `permissions`, and add the action step. For internal repositories without OIDC, pass a static `pm_hub_` token through `hub-token`.
 
 ```yaml
 name: Isolated PR Check
@@ -31,14 +33,12 @@ jobs:
             cargo test --locked
 ```
 
-## Security properties
+## How isolation works
 
-The action isolates PR execution and protects hub credentials in four ways:
-
-- **Zero repository secrets on fork PRs.** The action authenticates with GitHub's signed OIDC JWT mapped on `pumice-hub` through `pumice fleet oidc add`.
-- **Reverse-proxy isolation.** Requests stay scoped to the lease's single `sandbox_id` through `/v1/fleet/leases/{id}/proxy/*`. The hub swaps in the short-lived host lease token server-side.
-- **Immutable `0o444` cache bases.** PR policies default to `CacheMode::Ro` and mount `FICLONE` bases read-only so untrusted code cannot poison shared dependency caches.
-- **Patch validation with `merge_guard`.** When `export-patch` is `true`, `merge_guard` blocks patches that modify `.git/`, `.github/workflows/`, `.env*`, `.cargo/config*`, or shell rc files unless you set `allow-high-risk-patch: true`.
+- GitHub's signed OIDC JWT authenticates the job against your `pumice-hub` policy, so external fork PRs need zero repository secrets.
+- Requests stay scoped to the lease's single `sandbox_id` through `/v1/fleet/leases/{id}/proxy/*`, and `pumice-hub` swaps in the short-lived host lease token server-side.
+- PR policies default to `CacheMode::Ro` and mount `FICLONE` `CacheKey` bases read-only (`0o444`), so untrusted code cannot poison shared dependency caches.
+- When `export-patch` is `true`, `merge_guard` blocks patches that modify `.git/`, `.github/workflows/`, `.env*`, `.cargo/config*`, or shell rc files unless you set `allow-high-risk-patch: true`.
 
 ## Key inputs
 
@@ -53,3 +53,5 @@ The action isolates PR execution and protects hub credentials in four ways:
 | `sync-mode` | `auto` | Workspace sync mode: `auto`, `cas`, `tar`, or `none`. The `auto` mode uses `pumice` CAS delta when installed and falls back to `tar`. |
 | `max-retries` | `"0"` | Number of `<1 ms` dirty-page rollback retries on failure. |
 | `export-patch` | `"false"` | Export a `merge_guard`-checked diff to `patch-file`. |
+
+See [action.yml](action.yml) for all inputs and outputs, and [the self-hosted fleet guide](../../docs/fleet-self-hosted.md) to configure `pumice-hub`.

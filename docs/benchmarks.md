@@ -1,8 +1,8 @@
 # Benchmarks
 
-We measured these results with `crates/pumice-bench` against the static musl `pumice-vmm` release binary (with default production seccomp and never `--no-seccomp`), `pumiced`, `pumice`, and verified offline Linux assets on `x86_64` (16 logical CPUs, Linux `7.0.14-30-pve`, and `kvm.halt_poll_ns=200000`).
+These measurements come from `crates/pumice-bench` running the static musl `pumice-vmm` release binary with default production seccomp enabled (never `--no-seccomp`), `pumiced`, `pumice`, and verified offline Linux assets on `x86_64` with 16 logical CPUs, Linux `7.0.14-30-pve`, and `kvm.halt_poll_ns=200000`.
 
-This container ran with competing external background load (`loadavg` `12.9` to `16.4`, flagged `CONTENDED` by `pumice-bench`). The benchmark run kept all acceptance thresholds unchanged.
+The host container ran under competing background load (`loadavg` `12.9` to `16.4`, flagged `CONTENDED` by `pumice-bench`), and the run kept all acceptance thresholds unchanged.
 
 ## Six-gate acceptance suite with `--rootfs-fs both` on a contended host
 
@@ -19,13 +19,13 @@ This container ran with competing external background load (`loadavg` `12.9` to 
 | 5. 16 concurrent siblings RSS and PSS | `PSS << RSS` | `46.1 MiB` RSS, `10.0 MiB` PSS (`0.22x`) **PASS** | `37.6 MiB` RSS, `9.3 MiB` PSS (`0.25x`) **PASS** |
 | 6. `pumice mcp` stdio workflow | `0 non-JSON, 10 steps` | `13 lines, 0 non-JSON, 10 steps` **PASS** | `13 lines, 0 non-JSON, 10 steps` **PASS** |
 
-On a contended host (`loadavg` 13.4 to 16.4), `ext4` clears 1 MiB and 16 MiB rollback under 1 ms and misses 40 MiB by 13 us (`985.0 us` at about 8.5 load). Read-only `erofs` cuts rootfs size by 42 MiB and drops 16-sibling mean RSS to 37.6 MiB, at higher rollback cost under heavy scheduling pressure.
+On this contended host (`loadavg` 13.4 to 16.4), `ext4` clears 1 MiB and 16 MiB rollback under 1 ms and misses 40 MiB by 13 us (`985.0 us` at about 8.5 load). Read-only `erofs` cuts rootfs size by 42 MiB and drops 16-sibling mean RSS to 37.6 MiB, at higher rollback cost under heavy scheduling pressure.
 
 ## Concurrent lifecycle soak (`--soak` on `ext4`, 4 workers, 15.62s)
 
 The 4-worker soak test ran the full lifecycle loop (`fork -> exec -> rollback -> PTY attach/detach -> workspace sync -> destroy`) while host `loadavg` rose from `12.88` to `14.24`:
 
-- **Throughput.** `464` iterations in `15.62s` (`29.71 iter/s`), with `fork p50 = 1.026 ms` and `full iteration p50 = 127.522 ms`.
+- **Throughput.** Four workers completed `464` iterations in `15.62s` (`29.71 iter/s`), with `fork p50 = 1.026 ms` and `full iteration p50 = 127.522 ms`.
 - **Leak checks (`PASSED`).** Open file descriptors stayed flat for `pumiced` (60 before and 60 after, `+0`) and `pumice-bench` (15 before and 15 after, `+0`), zombie children stayed at `0`, child processes stayed at `8` (`+0`), and leaked sandboxes stayed at `0`.
 
 ## Current limits
@@ -38,7 +38,7 @@ Gate 3 `<1 ms` p50 holds on quiet or moderately loaded hosts. Heavy CPU contenti
 
 ## Reproduce locally
 
-First build the static musl `pumice-vmm` and `pumice-agent` binaries, the release host binaries (`pumiced`, `pumice`, and `pumice-bench`), and the offline assets. Then run `pumice-bench`:
+Build the static musl `pumice-vmm` and `pumice-agent` binaries, the release host binaries (`pumiced`, `pumice`, and `pumice-bench`), and the offline assets, then run `pumice-bench`:
 
 ```bash
 # 1. Six-gate acceptance suite across both ext4 and erofs

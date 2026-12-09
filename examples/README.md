@@ -1,15 +1,15 @@
 # Pumice agent and SDK examples
 
-These end-to-end examples demonstrate RL rollout pools, SWE-bench candidate patch evaluation, CAS workspace branching with zero-trust egress and secrets, and the opt-in HTTP and OpenAPI 3.1 TypeScript SDK.
+Run these end-to-end examples to try RL rollout pools, SWE-bench candidate patch evaluation, CAS workspace branching with zero-trust egress and secrets, and the opt-in HTTP and OpenAPI 3.1 TypeScript SDK.
 
 ## Prerequisites
 
-Prepare these components before you run the examples:
+Prepare a running daemon, a warm checkpoint, and the SDK runtime for the examples you want to run:
 
-- **Running `pumiced` daemon.** Start the daemon with `pumice daemon start`. For the TypeScript HTTP example, start `pumiced --http-addr 127.0.0.1:8080 --http-auth-token <token>` or install a user service with `pumice daemon install --http-addr 127.0.0.1:8080 --http-auth-token-file <chmod-600-env-file>`. Add `--metrics-addr 127.0.0.1:9100` if you want Prometheus summaries.
-- **Warm `C0` checkpoint ID.** Create a checkpoint with `pumice image import alpine:3.21 --warm` and list it with `pumice checkpoint ls`.
-- **Python environment.** Python `>= 3.11` with `sdk/python` dependencies installed via `pip install pumice` or `PYTHONPATH=sdk/python/src` inside `sdk/python/.venv`. See [the Python SDK README](../sdk/python/README.md) for setup details.
-- **TypeScript environment.** Node.js `>= 22.0.0` with `@pumice-sh/sdk` in `sdk/typescript` built and installed.
+- Start `pumiced` with `pumice daemon start`. For the TypeScript HTTP example, start `pumiced --http-addr 127.0.0.1:8080 --http-auth-token <token>` or install a user service with `pumice daemon install --http-addr 127.0.0.1:8080 --http-auth-token-file <chmod-600-env-file>`. Add `--metrics-addr 127.0.0.1:9100` if you want Prometheus summaries.
+- Import and warm a `C0` baseline checkpoint with `pumice image import alpine:3.21 --warm`, then list its ID with `pumice checkpoint ls`.
+- For the Python examples, use Python `>= 3.11` with `pip install pumice` or `PYTHONPATH=sdk/python/src` inside `sdk/python/.venv`. See [the Python SDK README](../sdk/python/README.md) for setup details.
+- For the TypeScript example, use Node.js `>= 22.0.0` and build `@pumice-sh/sdk` in `sdk/typescript`.
 
 ## Examples
 

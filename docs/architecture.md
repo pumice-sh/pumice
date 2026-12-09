@@ -1,6 +1,6 @@
 # Architecture
 
-Pumice splits the runtime into a minimal KVM execution path (**Layer A**) and host-side platform services (**Layer B**). Secret injection, egress filtering, CAS workspace branching, and CoW disk management stay on the host so they never add latency or attack exposure to the `<1 ms` fork and rollback loop.
+Pumice splits the runtime into a minimal KVM execution path (**Layer A**) and host-side platform services (**Layer B**). Secret injection, egress filtering, CAS branching, and CoW disk management stay on the host so they never add latency or extra code to the `<1 ms` fork and rollback loop.
 
 ## Layer A and Layer B dataflow
 
@@ -25,25 +25,29 @@ Pumice splits the runtime into a minimal KVM execution path (**Layer A**) and ho
   +-------------------------------------------+
 ```
 
+1. **Fork.** On UDS gRPC or HTTP `/v1/*` requests, `pumiced` claims a pre-spawned `pumice-vmm` child from `SpareVmmPool`, maps a `C0` snapshot with `MAP_PRIVATE`, attaches host CAS state and optional `pumice-disk` `FICLONE` volumes, and resumes `pumice-agent` (PID 1).
+2. **Execute and proxy.** Commands, PTY streams, file copies, and CAS delta sync run over `VirtioConsole` Port 0 (`ctrl.sock`), while outbound guest HTTP and HTTPS traffic from `127.0.0.1:3128` multiplexes over Port 1 (`net.sock`) to host `pumice-proxy` for allowlist checks and secret substitution.
+3. **Roll back.** On `PUT /vm/rollback`, `pumice-vmm` clears dirty guest RAM in place with `process_madvise(MADV_DONTNEED)` and advances `rollback_epoch` on `VirtioConsole`, so the next command runs without rebooting the kernel or reconnecting sockets.
+
 ## `SpareVmmPool` and warm `C0` fork
 
-Cold-booting a kernel on every sandbox request takes too long for tree search or interactive agent retries. Instead:
+Cold-booting a kernel on every sandbox request is too slow for tree search or interactive agent retries. Instead, Pumice keeps a warm checkpoint and a pool of idle VMM processes ready:
 
 1. `pumice image import` flattens an OCI image offline into a 2 MiB-aligned read-only DAX `ext4` or `EROFS` image (`virtio-pmem`) with static musl `pumice-agent` as PID 1 and an in-guest `tmpfs` (`huge=always`) writable overlay.
 2. `SpareVmmPool` (`crates/pumice-daemon/src/spare_pool.rs`) keeps idle `pumice-vmm` child processes pre-spawned.
 3. Forking from a warm `C0`, `C1`, or `C2` checkpoint pulls an idle VMM from `SpareVmmPool`, maps the parent's `MAP_PRIVATE` snapshot memory file, notifies `pumiced` over `ctrl.sock`, and resumes the already-running `pumice-agent` loop without booting a kernel or tearing down VirtIO sockets.
-4. Clean pages from the `C0` snapshot remain shared across concurrent siblings, which gives about `0.22x` PSS-to-RSS memory density across 16 siblings.
+4. Clean pages from the `C0` snapshot stay shared across concurrent siblings, giving about `0.22x` PSS-to-RSS memory density across 16 siblings.
 
 ## `VirtioConsole` dual-port epoch fencing
 
-`VirtioConsole` (`src/vmm/src/devices/virtio/console/`, `VIRTIO_CONSOLE_F_MULTIPORT`) exposes two raw non-console ports over the per-VM `ctrl.sock` Unix socket:
+`VirtioConsole` (`src/vmm/src/devices/virtio/console/`, `VIRTIO_CONSOLE_F_MULTIPORT`) exposes two raw non-console ports over each VM's `ctrl.sock` Unix socket:
 
 - **Port 0 (`pumice.ctrl`, `/dev/vport0p0`).** Carries command exec, PTY streams, file copy, CAS workspace delta sync, and rollback control frames (`msg_type < 0x20`).
 - **Port 1 (`pumice.data`, `/dev/vport0p1`).** Carries multiplexed loopback TCP streams (`127.0.0.1:3128`) tunneled to host `pumice-proxy` (`msg_type >= 0x20`).
 
-Each `PUT /vm/rollback` advances `rollback_epoch` monotonically (`next_non_zero_epoch`, skipping wildcard `0`). `VirtioConsole` drops stale in-flight frames from prior epochs instead of tearing down and reconnecting sockets, so `pumice-agent` is ready for the next exec immediately after rollback.
+Each `PUT /vm/rollback` advances `rollback_epoch` monotonically (`next_non_zero_epoch`, skipping wildcard `0`). `VirtioConsole` drops stale in-flight frames from prior epochs instead of tearing down and reconnecting sockets, so `pumice-agent` is ready for the next exec right after rollback.
 
-Idle vCPU waits pair guest KVM halt-polling (`halt_poll_ns = 200000`) with an adaptive spin-then-park loop and `std::thread::yield_now()` backoff in `VirtioConsole` to prevent spin stalls when a vCPU, VMM thread, and client share the same CPU core.
+Idle vCPU waits pair guest KVM halt-polling (`halt_poll_ns = 200000`) with an adaptive spin-then-park loop and `std::thread::yield_now()` backoff in `VirtioConsole` to prevent spin stalls when a vCPU, VMM thread, and client share one CPU core.
 
 ## `KVM_CAP_MANUAL_DIRTY_LOG_PROTECT2` and `process_madvise(MADV_DONTNEED)`
 

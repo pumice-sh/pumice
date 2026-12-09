@@ -1,11 +1,13 @@
 # MCP guide
 
-`pumice mcp` speaks newline-delimited JSON-RPC 2.0 over `stdin` and `stdout` with zero non-JSON noise on `stdout` (diagnostics go to `stderr`). It runs in two modes:
+`pumice mcp` speaks newline-delimited JSON-RPC 2.0 over `stdin` and `stdout` with zero non-JSON noise on `stdout` (diagnostics go to `stderr`).
 
-1. **Local UDS mode.** Run `pumice mcp` to connect to `pumiced.sock`. This mode defaults to `--profile full` (36 tools), or pass `--profile agent` for the 7-tool set.
-2. **Remote HTTP bridge mode.** Run `pumice mcp --remote-url <URL> --token <TOKEN> [--ca-cert <PATH>] [--remote-profile <NAME>]` to forward JSON-RPC 2.0 requests to `POST /mcp` on `pumiced`, which exposes only the 7-tool agent set.
+| Mode | Transport | Command | Tools exposed |
+| --- | --- | --- | --- |
+| Local UDS | `pumiced.sock` | `pumice mcp [--profile full \| agent]` | 36 operator tools (`full`, default) or 7 agent tools (`agent`) |
+| Remote HTTP bridge | `POST /mcp` on `pumiced` | `pumice mcp --remote-url <URL> --token <TOKEN> [--ca-cert <PATH>] [--remote-profile <NAME>]` | 7 agent tools only |
 
-The `--profile` flag selects the local tool set (`full` or `agent`), while `--remote-profile` (or `PUMICE_PROFILE`) selects a saved gateway profile from `pumice remote`.
+Use `--profile` to choose the local mode (`full` or `agent`), and `--remote-profile` (or `PUMICE_PROFILE`) to load a saved gateway profile from `pumice remote`.
 
 ## The 7 remote agent MCP tools
 
@@ -13,7 +15,7 @@ Remote `POST /mcp` and local `pumice mcp --profile agent` expose only these seve
 
 | Tool | Required args | Optional args | Purpose and bounds |
 | --- | --- | --- | --- |
-| `sandbox_exec` | `argv` | `sandbox_id`, `cwd`, `env`, `timeout_ms`, `max_output_bytes` | Run a command. Timeout defaults to 60s (max 600s) and output is capped up to 4 MiB |
+| `sandbox_exec` | `argv` | `sandbox_id`, `cwd`, `env`, `timeout_ms`, `max_output_bytes` | Run a command. Output defaults to 64 KiB locally or 1 MiB over remote `POST /mcp` (4 MiB hard cap). Local `pumice mcp` defaults timeout to 60s (600s max); remote `POST /mcp` uses daemon `default_command_timeout_ms` when omitted |
 | `sandbox_read_file` | `path` | `sandbox_id`, `max_bytes` | Read a guest file. Defaults to 1 MiB (hard max 16 MiB) |
 | `sandbox_write_file` | `path`, `content` | `sandbox_id` | Write a guest file (mode `0644`, bounded by HTTP and upload limits) |
 | `sandbox_checkpoint` | (none) | `sandbox_id`, `name` | Capture a warm checkpoint from a `READY` sandbox |
@@ -25,17 +27,27 @@ In local `--profile agent`, `sandbox_id` is required on `sandbox_exec`, `sandbox
 
 ## Tools omitted from agent MCP
 
-Local `--profile full` exposes 36 tools over UDS for trusted host operators. Only three tool names overlap directly (`sandbox_fork`, `sandbox_rollback`, and `workspace_diff`), where `--profile full` uses `base_ref` and `target_ref` and adds `network`, `workspace`, and `disk` options on `sandbox_fork`. Four operator tools (`sandbox_run`, `sandbox_copy_from`, `sandbox_copy_to`, and `checkpoint_create`) are replaced in agent MCP by narrower equivalents without `host_path` (`sandbox_exec`, `sandbox_read_file`, `sandbox_write_file`, and `sandbox_checkpoint`). The remaining 29 host-control operations are omitted altogether:
+Local `--profile full` exposes 36 tools over UDS for trusted host operators:
 
-- Sandbox lifecycle and host file copies: `sandbox_capabilities`, `sandbox_create`, `sandbox_list`, `sandbox_get`, `sandbox_remove`
-- Checkpoint inventory and deletion: `checkpoint_list`, `checkpoint_remove`
-- Network and secret mutation: `sandbox_update_network`, `sandbox_reload_secrets`
-- Host workspace mutation: `workspace_snapshot`, `workspace_branches`, `workspace_fork`, `workspace_remove`, `workspace_push`, `workspace_pull`, `workspace_merge_back`
-- Persistent CoW disks: `pumice_disk_create`, `pumice_disk_get`, `pumice_disk_list`, `pumice_disk_delete`, `pumice_disk_snapshot`, `pumice_disk_clone`, `pumice_disk_rollback`
-- Offline images: `pumice_image_list`, `pumice_image_inspect`, `pumice_image_rm`, `pumice_image_gc`
-- PTY management: `pumice_pty_session_list`, `pumice_pty_session_close`
+- **3 shared tools.** `sandbox_fork`, `sandbox_rollback`, and `workspace_diff` appear in both modes. Full mode uses `base_ref` and `target_ref` on `workspace_diff`, and accepts `network`, `workspace`, and `disk` options on `sandbox_fork`.
+- **4 narrowed replacements.** `sandbox_run`, `sandbox_copy_from`, `sandbox_copy_to`, and `checkpoint_create` map to `sandbox_exec`, `sandbox_read_file`, `sandbox_write_file`, and `sandbox_checkpoint` with `host_path` removed.
+- **29 omitted host-control tools.** The remaining host operations stay operator-only:
 
-Three security invariants drive this split. First, none of the 7 agent tools accept a `host_path` argument, so prompt injection inside a repository cannot read or overwrite arbitrary files on the KVM host. Second, an agent cannot alter allowlisted hosts (`sandbox_update_network`) or swap secret bindings (`sandbox_reload_secrets`) to exfiltrate data. Third, an agent can inspect diffs with `workspace_diff`, while pushing or pulling host files stays with the human operator via `pumice workspace push` and `pumice workspace pull --dry-run`.
+| Category | Omitted tools |
+| --- | --- |
+| Sandbox lifecycle | `sandbox_capabilities`, `sandbox_create`, `sandbox_list`, `sandbox_get`, `sandbox_remove` |
+| Checkpoints | `checkpoint_list`, `checkpoint_remove` |
+| Network and secrets | `sandbox_update_network`, `sandbox_reload_secrets` |
+| Host workspace | `workspace_snapshot`, `workspace_branches`, `workspace_fork`, `workspace_remove`, `workspace_push`, `workspace_pull`, `workspace_merge_back` |
+| Persistent CoW disks | `pumice_disk_create`, `pumice_disk_get`, `pumice_disk_list`, `pumice_disk_delete`, `pumice_disk_snapshot`, `pumice_disk_clone`, `pumice_disk_rollback` |
+| Offline images | `pumice_image_list`, `pumice_image_inspect`, `pumice_image_rm`, `pumice_image_gc` |
+| PTY sessions | `pumice_pty_session_list`, `pumice_pty_session_close` |
+
+This split enforces three boundaries:
+
+- None of the 7 agent tools accept a `host_path` argument, so prompt injection inside a repository cannot read or overwrite arbitrary files on the KVM host.
+- Agents cannot alter allowlisted hosts (`sandbox_update_network`) or swap secret bindings (`sandbox_reload_secrets`) to exfiltrate data.
+- Agents can inspect diffs with `workspace_diff`, while pushing or pulling host files stays with the human operator via `pumice workspace push` and `pumice workspace pull --dry-run`.
 
 ## `-32003` scope confinement errors
 
@@ -57,11 +69,11 @@ Agent bearer tokens minted with `pumice token mint` or `POST /v1/agent-tokens` c
 
 - Calling `workspace_diff` with a `target_branch` that differs from the token's bound `workspace_branch` also returns `-32003` (`workspace branch scope mismatch`).
 
-When `sandbox_id` or `target_branch` is omitted on a scoped agent token, `pumiced` substitutes the token's bound value automatically.
+When `sandbox_id` or `target_branch` is omitted on a scoped agent token, `pumiced` fills in the token's bound value automatically.
 
 ## Generate MCP client configs (`pumice mcp config`)
 
-Generate client-ready MCP configuration for Claude Code, Cursor, Codex, or generic stdio JSON clients:
+Generate client-ready MCP configuration for Claude Code, Cursor, Codex, or generic stdio JSON clients (`--client` accepts `claude-code`, `cursor`, `codex`, or `generic`):
 
 ```bash
 pumice mcp config --client claude-code --remote-profile kvm-box
@@ -70,10 +82,10 @@ pumice mcp config --client codex --remote-profile kvm-box
 pumice mcp config --client generic --remote-url https://kvm-host:8443 --ca-cert ~/.config/pumice/ca.pem
 ```
 
-Supported values for `--client` are `claude-code`, `cursor`, `codex`, and `generic`. The generated entry invokes:
+Each generated entry invokes:
 
 ```bash
 pumice mcp --remote-url <URL> [--ca-cert <PATH>]
 ```
 
-The generated entry sets `PUMICE_AGENT_TOKEN` to `"${PUMICE_AGENT_TOKEN}"` by default so plaintext tokens stay out of `.mcp.json` or `.cursor/mcp.json`. Pass `--inline-token` only when you want a literal token embedded.
+By default, `PUMICE_AGENT_TOKEN` is written as `"${PUMICE_AGENT_TOKEN}"` so plaintext tokens stay out of `.mcp.json` or `.cursor/mcp.json`. Pass `--inline-token` only when you want a literal token embedded.

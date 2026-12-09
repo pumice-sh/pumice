@@ -1,8 +1,10 @@
 # `@pumice-sh/sdk`
 
-This zero-dependency TypeScript ESM SDK wraps the `pumiced` microVM fork and rollback REST API for Node 22+ and Bun with native `fetch`.
+`@pumice-sh/sdk` is a zero-dependency TypeScript ESM SDK for the `pumiced` microVM fork and rollback REST API on Node 22+ and Bun using native `fetch`.
 
 ## Installation
+
+Requires Node.js `>= 22.0.0` (or Bun) and `pumiced` running with its HTTP gateway enabled (`pumiced --http-addr 127.0.0.1:8080 --http-auth-token <token>`):
 
 ```bash
 npm install @pumice-sh/sdk
@@ -17,6 +19,8 @@ npm run build
 ```
 
 ## Quick start
+
+Point `PumiceClient` at your `pumiced` HTTP listener (or set `PUMICE_HTTP_URL` and `PUMICE_HTTP_AUTH_TOKEN`), fork a sandbox from a warm checkpoint, and roll memory back in place:
 
 ```ts
 import { PumiceClient, isRunSuccess } from "@pumice-sh/sdk";
@@ -39,6 +43,8 @@ const client = new PumiceClient({
 ```
 
 ## Concurrent rollout pool
+
+Spread tasks across a bounded pool of forked sandboxes:
 
 ```ts
 import { PumiceClient } from "@pumice-sh/sdk";
@@ -123,3 +129,5 @@ PUMICE_LIVE_HTTP_URL=http://127.0.0.1:8080 \
 PUMICE_LIVE_CHECKPOINT=cp-... \
   npm test
 ```
+
+See [the HTTP gateway TypeScript example](../../examples/http_gateway_agent.ts) for a full walkthrough, and [the root Pumice README](../../README.md) for daemon configuration.

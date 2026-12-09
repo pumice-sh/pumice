@@ -1,13 +1,17 @@
 # Execution-verified AI PR reviewer
 
-This reference AI code reviewer uses `pumice-hub` isolated KVM microVMs to verify findings before commenting on pull requests. The reviewer tests each candidate bug hypothesis against the PR checkout inside a leased sandbox and rolls back the VM in `<1 ms` between candidates:
+Verify AI code-review findings by running reproduction tests inside isolated `pumice-hub` KVM microVMs before posting a pull-request comment.
 
-1. **Propose.** Read candidate hypotheses from `--hypotheses-file` for deterministic CI or offline testing, or call an OpenAI-compatible `/chat/completions` endpoint against the PR diff.
-2. **Isolate and sync.** Acquire a lease on `tier=untrusted-pr` with keyless GitHub OIDC (`id-token: write`) or a static bearer token, and attach an optional read-only `CacheKey`. Push workspace files through `pumice-cas` or tar over `/v1/fleet/leases/{id}/proxy/*`.
-3. **Verify and roll back.** Upload each hypothesis's PoC files, run `verify_command`, and classify the result as `verified` or `false_positive`. Run `merge_guard` over any `suggested_patch`, then call `POST .../rollback`. If a cold or persistent-disk fallback returns HTTP `412`, reset the workspace before the next candidate.
-4. **Report.** Publish only verified findings and telemetry metrics in an idempotent PR comment tagged with `<!-- pumice-verified-ai-review -->`. Unreproduced guesses stay silent.
+For each candidate bug hypothesis, the reviewer tests the idea against the PR checkout in a leased sandbox and rolls back the VM in `<1 ms` before trying the next one:
+
+1. Read candidate hypotheses from `--hypotheses-file` for deterministic CI or offline testing, or generate them from the PR diff through an OpenAI-compatible `/chat/completions` endpoint.
+2. Acquire a lease on `tier=untrusted-pr` with keyless GitHub OIDC (`id-token: write`) or a static bearer token, attach an optional read-only `CacheKey`, and sync workspace files via `pumice-cas` or tar over `/v1/fleet/leases/{id}/proxy/*`.
+3. Upload each hypothesis's PoC files, run `verify_command`, and mark the result `verified` or `false_positive`. Check any `suggested_patch` with `merge_guard`, then call `POST .../rollback` (or reset the workspace if a cold or persistent-disk fallback returns HTTP `412`).
+4. Post only verified findings and timing metrics in an idempotent PR comment tagged with `<!-- pumice-verified-ai-review -->`. Unreproduced guesses stay silent.
 
 ## Quick start
+
+The reviewer runs on `Node.js >= 20` with zero external npm dependencies against a reachable `pumice-hub` instance.
 
 ### 1. Deterministic dogfood run against a local or real hub
 
@@ -34,13 +38,11 @@ node examples/verified_pr_reviewer/src/index.mjs \
   --post-pr-comment
 ```
 
-## Security properties
+## Security boundaries
 
-The reviewer enforces three boundaries on untrusted PR code:
-
-- **Zero static fleet credentials on PRs.** Authenticate with `ACTIONS_ID_TOKEN_REQUEST_URL` and `ACTIONS_ID_TOKEN_REQUEST_TOKEN` mapped on `pumice-hub`.
-- **Safe PoC path validation.** The uploader rejects absolute paths, `..`, backslashes, and `.git` targets before writing `poc_files`.
-- **Patch enforcement with `merge_guard`.** The reviewer flags and redacts any `suggested_patch` that touches `.git/`, `.github/workflows/`, `.cargo/config*`, `.env*`, or shell rc files unless you pass `--allow-high-risk-patch`.
+- PR runs authenticate with GitHub's OIDC endpoints (`ACTIONS_ID_TOKEN_REQUEST_URL` and `ACTIONS_ID_TOKEN_REQUEST_TOKEN`) mapped on `pumice-hub`, so fork PRs never need static fleet credentials.
+- The PoC uploader rejects absolute paths, `..`, backslashes, and `.git` targets before writing `poc_files`.
+- `merge_guard` flags and redacts any `suggested_patch` that touches `.git/`, `.github/workflows/`, `.cargo/config*`, `.env*`, or shell rc files unless you pass `--allow-high-risk-patch`.
 
 ## Tests
 
@@ -49,3 +51,5 @@ The test suite requires `Node.js >= 20` and has zero external npm dependencies:
 ```bash
 node --test examples/verified_pr_reviewer/test/*.test.mjs
 ```
+
+See [the self-hosted fleet guide](../../docs/fleet-self-hosted.md) for `pumice-hub` OIDC setup.

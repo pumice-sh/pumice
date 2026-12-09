@@ -1,14 +1,14 @@
 # Project configuration (`pumice.toml`)
 
-`pumice.toml` defines repeatable per-repository defaults for `pumice sandbox create`, `pumice sandbox fork`, and `pumice mcp` without repeating long CLI flags or committing secrets.
+`pumice.toml` stores per-repository defaults for `pumice sandbox create`, `pumice sandbox fork`, and `pumice mcp` so you do not have to pass long CLI flags or risk committing secrets.
 
 ## Initialize a starter file
 
 Generate a starter `pumice.toml` in your repository root:
 
 ```bash
-# Auto-detect Rust (`Cargo.toml`), Python (`pyproject.toml` / `requirements.txt`),
-# Node (`package.json`), or fall back to minimal
+# Auto-detect Rust (Cargo.toml), Python (pyproject.toml or requirements.txt),
+# Node (package.json), or fall back to minimal
 pumice init
 
 # Pick an explicit template
@@ -33,17 +33,13 @@ Precedence runs from highest to lowest:
 CLI flags  >  environment variables (`PUMICE_*`)  >  pumice.toml  >  pumiced defaults
 ```
 
-Override or disable automatic discovery explicitly:
+Override discovery and merge defaults with these rules:
 
-- Pass `--config <PATH>` or set `PUMICE_PROJECT_CONFIG=<PATH>` to load a specific file instead of searching upward.
-- Pass `--no-project-config` to ignore any `pumice.toml` in the working directory tree.
-
-These merge rules apply when `pumice` combines CLI flags with `pumice.toml`:
-
-- Scalar fields (`--vcpus`, `--mem-mib`, `--boot-timeout-ms`, `--image`, `<CHECKPOINT_ID>`, `--disk` or `--cache`, and workspace source) fall back to `pumice.toml` only when omitted on the CLI.
-- `env`, `labels`, `allow_hosts`, `upstream_tls_hosts`, `mitm_hosts`, and `secrets` combine project defaults with CLI overrides, and CLI values win on conflicting keys or secret names.
-- Relative `[workspace].dir` and `[[secrets]].host_file` paths resolve relative to the directory containing `pumice.toml`.
-- `pumice mcp` and `pumice mcp config` use `[remote].profile` when neither `--remote-url` nor `--remote-profile` (`PUMICE_REMOTE_URL` or `PUMICE_PROFILE`) is passed.
+- **Discovery overrides.** Pass `--config <PATH>` or set `PUMICE_PROJECT_CONFIG=<PATH>` to load a specific file instead of searching upward. Pass `--no-project-config` to ignore any `pumice.toml` in the directory tree.
+- **Scalar fields.** `--vcpus`, `--mem-mib`, `--boot-timeout-ms`, `--image`, `<CHECKPOINT_ID>`, `--disk` or `--cache`, and workspace source fall back to `pumice.toml` only when omitted on the CLI.
+- **Maps and lists.** `env`, `labels`, `allow_hosts`, `upstream_tls_hosts`, `mitm_hosts`, and `secrets` merge project defaults with CLI overrides. CLI values win on conflicting keys or secret names.
+- **Relative paths.** `[workspace].dir` and `[[secrets]].host_file` resolve relative to the directory containing `pumice.toml`.
+- **MCP profile fallback.** `pumice mcp` and `pumice mcp config` use `[remote].profile` when neither `--remote-url` nor `--remote-profile` (`PUMICE_REMOTE_URL` or `PUMICE_PROFILE`) is passed.
 
 ## Schema reference (`version = 1`)
 
@@ -107,4 +103,4 @@ inject_body = true
 - `pumice` rejects unknown TOML keys (`deny_unknown_fields`).
 - `[[secrets]]` rejects inline secret literals and requires either `host_env_var` (an environment variable name without `=` or whitespace) or `host_file`. It also rejects secret names that conflict with reserved proxy environment variables (`HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY`).
 - Guest paths (`[workspace].mount_path`, `[disk].mount_path`, `[cache].mount_path`) must be absolute `/` paths without `..` or NUL bytes.
-- `[disk]` and `[cache]` are mutually exclusive in `pumice.toml`, just like `--disk` and `--cache` on the CLI.
+- `[disk]` and `[cache]` are mutually exclusive in `pumice.toml`, matching `--disk` and `--cache` on the CLI.

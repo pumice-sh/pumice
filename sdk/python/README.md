@@ -1,8 +1,10 @@
 # `pumice`
 
-This package provides a synchronous and asynchronous Python gRPC SDK for `pumiced`, the Pumice microVM fork and rollback sandbox engine.
+`pumice` is the synchronous and asynchronous Python gRPC SDK for `pumiced`, the Pumice microVM fork and rollback engine.
 
 ## Installation
+
+Requires Python `>= 3.11` and a running `pumiced` daemon (or a `pumice-hub` instance when using `FleetClient`):
 
 ```bash
 pip install pumice
@@ -16,6 +18,8 @@ uv pip install -e ".[dev]"
 ```
 
 ## Synchronous quick start for SWE-bench and RL rollouts
+
+Fork a pool of sandboxes from a warm `C0` checkpoint and roll each sibling back in place (`<1 ms`) between patches:
 
 ```python
 from pumice import PumiceClient
@@ -35,6 +39,8 @@ with PumiceClient() as client:
 
 ## Asynchronous quick start
 
+Use `AsyncPumiceClient` to drive concurrent rollouts from an `asyncio` loop:
+
 ```python
 import asyncio
 from pumice import AsyncPumiceClient
@@ -53,6 +59,8 @@ asyncio.run(main())
 ```
 
 ## TLS MITM proxy, persistent CoW disks, and interactive PTY
+
+Attach a persistent CoW disk, inject host credentials through the TLS MITM proxy without exposing secrets to the guest, and open or reattach interactive PTY sessions:
 
 ```python
 from pumice import (
@@ -117,14 +125,6 @@ with PumiceClient() as client:
     client.delete_disk(disk.id)
 ```
 
-## Regenerate protobuf stubs
-
-Run the stub generator from the repository root:
-
-```bash
-sdk/python/scripts/gen_proto.sh
-```
-
 ## Multi-host fleet with `FleetClient` and `AsyncFleetClient`
 
 Connect to a [`pumice-hub` control plane](../../docs/fleet-self-hosted.md) configured with `PUMICE_HUB_URL` and `PUMICE_HUB_TOKEN` to lease sandboxes across multiple KVM hosts via direct lease tokens or the hub reverse proxy fallback:
@@ -139,3 +139,13 @@ with FleetClient() as fleet:
         assert res.ok
         lease.rollback()
 ```
+
+## Development and references
+
+Regenerate protobuf stubs from the repository root:
+
+```bash
+sdk/python/scripts/gen_proto.sh
+```
+
+See [the end-to-end examples](../../examples/README.md) for runnable rollout, CAS branching, and SWE-bench scripts, and [the root Pumice README](../../README.md) for CLI and daemon setup.
