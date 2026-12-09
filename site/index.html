@@ -65,7 +65,7 @@
     <section class="section" id="architecture">
       <div class="container">
         <h2>Three isolated planes between the agent and your host</h2>
-        <p class="section-prose">Your coding agent stays on your laptop while untrusted commands run inside a dedicated Linux KVM microVM. Credentials live in the host egress proxy, and source history stays in host CAS storage guarded against repository tampering.</p>
+        <p class="section-prose">Your coding agent stays on your laptop while untrusted commands run inside a dedicated Linux KVM microVM. The host egress proxy holds real credentials, and host CAS storage protects source history from repository tampering.</p>
 
         <div class="diagram-wrap" aria-label="Three-plane isolation diagram: Agent on laptop, Execution Linux KVM, and Host CAS Storage">
           <svg class="diagram-svg diagram-desktop" viewBox="0 0 980 264" width="980" height="264" role="img" aria-label="Agent on laptop connects via scoped MCP token to Execution Linux KVM, which syncs deltas with Host CAS Storage">
@@ -122,7 +122,7 @@
             <text x="18" y="30" fill="#111315" font-family="IBM Plex Sans, sans-serif" font-size="16" font-weight="600">Agent on laptop</text>
             <line x1="18" y1="42" x2="342" y2="42" stroke="#D0D0C6" stroke-width="1"/>
             <text x="18" y="66" fill="#111315" font-family="IBM Plex Mono, monospace" font-size="13">pumice mcp --remote-url</text>
-            <text x="18" y="90" fill="#4E545C" font-family="IBM Plex Sans, sans-serif" font-size="14">Scoped agent token; no host_path access</text>
+            <text x="18" y="90" fill="#4E545C" font-family="IBM Plex Sans, sans-serif" font-size="14">Scoped agent token, no host_path access</text>
             <text x="18" y="120" fill="#1D4ED8" font-family="IBM Plex Mono, monospace" font-size="13">7 policy-safe MCP tools</text>
 
             <line x1="56" y1="147" x2="56" y2="185" stroke="#1D4ED8" stroke-width="1.5" marker-start="url(#arrow-ink-m)" marker-end="url(#arrow-ink-m)"/>
@@ -132,7 +132,7 @@
             <text x="18" y="220" fill="#F5F5F2" font-family="IBM Plex Sans, sans-serif" font-size="16" font-weight="600">Execution Linux KVM</text>
             <line x1="18" y1="232" x2="342" y2="232" stroke="#2A313C" stroke-width="1"/>
             <text x="18" y="256" fill="#E6E8EC" font-family="IBM Plex Mono, monospace" font-size="13">pumiced :8443 + pumice-vmm (seccomp)</text>
-            <text x="18" y="280" fill="#9BA3B0" font-family="IBM Plex Sans, sans-serif" font-size="14">0.8 ms RAM rollback; proxy swaps secrets</text>
+            <text x="18" y="280" fill="#9BA3B0" font-family="IBM Plex Sans, sans-serif" font-size="14">0.8 ms RAM rollback, proxy swaps secrets</text>
             <text x="18" y="310" fill="#60A5FA" font-family="IBM Plex Mono, monospace" font-size="13">Placeholders only in guest</text>
 
             <line x1="56" y1="339" x2="56" y2="377" stroke="#1D4ED8" stroke-width="1.5" marker-start="url(#arrow-ink-m)" marker-end="url(#arrow-ink-m)"/>
@@ -142,7 +142,7 @@
             <text x="18" y="412" fill="#111315" font-family="IBM Plex Sans, sans-serif" font-size="16" font-weight="600">Host CAS Storage</text>
             <line x1="18" y1="424" x2="342" y2="424" stroke="#D0D0C6" stroke-width="1"/>
             <text x="18" y="448" fill="#111315" font-family="IBM Plex Mono, monospace" font-size="13">pumice-cas + merge_guard</text>
-            <text x="18" y="472" fill="#4E545C" font-family="IBM Plex Sans, sans-serif" font-size="14">Hard-blocks .git/**; flags .vscode &amp; hooks</text>
+            <text x="18" y="472" fill="#4E545C" font-family="IBM Plex Sans, sans-serif" font-size="14">Blocks .git/**, flags .vscode &amp; hooks</text>
             <text x="18" y="502" fill="#1D4ED8" font-family="IBM Plex Mono, monospace" font-size="13">Dry-run before host write</text>
           </svg>
         </div>
@@ -192,7 +192,7 @@
                 <td>Any OS</td>
                 <td>Linux or Linux VM</td>
                 <td>Hosted by vendor</td>
-                <td class="col-pumice">Requires a Linux /dev/kvm host (macOS connects remotely)</td>
+                <td class="col-pumice">Linux /dev/kvm host, remote CLI on macOS</td>
               </tr>
             </tbody>
           </table>
@@ -203,7 +203,7 @@
     <section class="section" id="quickstart">
       <div class="container">
         <h2>Five-minute MCP setup</h2>
-        <p class="section-prose">Add your Linux KVM host profile once, mint a short-lived token bound to a sandbox and branch, and emit the exact MCP config for your client.</p>
+        <p class="section-prose">Add your Linux KVM host profile once, mint a short-lived token bound to a sandbox and branch, and generate the MCP config for your client.</p>
 
         <div class="stage" aria-label="MCP client configuration">
           <div class="stage-bar">
@@ -233,8 +233,8 @@
 
     <section class="section" id="fleet">
       <div class="container">
-        <h2>Self-hosted Fleet &amp; Keyless CI</h2>
-        <p class="section-prose">Federate multiple Linux <code>/dev/kvm</code> hosts behind <code>pumice-hub</code> with locality-first scheduling, read-only CoW dependency caches, GitHub OIDC zero-secret trust policies, and Python / TypeScript <code>FleetClient</code> SDKs.</p>
+        <h2>Self-hosted fleet and keyless CI</h2>
+        <p class="section-prose">Connect multiple Linux <code>/dev/kvm</code> hosts behind <code>pumice-hub</code> with locality-first scheduling, read-only CoW dependency caches, keyless GitHub OIDC policies, and Python and TypeScript <code>FleetClient</code> SDKs.</p>
 
         <div class="stage" aria-label="Fleet and keyless CI example">
           <div class="stage-bar">
@@ -255,7 +255,7 @@
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <p class="footer-note">Pumice microVM sandbox engine. Built on an embedded Firecracker VMM.</p>
+      <p class="footer-note">Pumice is a microVM sandbox engine built on an embedded Firecracker VMM.</p>
       <div class="footer-links">
         <a href="https://github.com/pumice-sh/pumice/blob/main/docs/fleet-self-hosted.md" target="_blank" rel="noopener noreferrer">Fleet Docs</a>
         <a href="https://github.com/pumice-sh/pumice/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">Apache-2.0</a>

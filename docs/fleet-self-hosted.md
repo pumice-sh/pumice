@@ -1,6 +1,6 @@
-# Self-hosted multi-host fleet (`pumice-hub`)
+# Self-hosted multi-host fleet with `pumice-hub`
 
-`pumice-hub` coordinates multiple autonomous `pumiced` KVM hosts behind a single HTTPS control plane with locality-first scheduling, per-repo/PR concurrency caps, GitHub Actions OIDC trust mapping, and hybrid proxy/direct data-plane access.
+`pumice-hub` coordinates multiple autonomous `pumiced` KVM hosts behind a single HTTPS control plane. It provides locality-first scheduling, per-repo and per-PR concurrency caps, GitHub Actions OIDC trust mapping, and hybrid proxy and direct data-plane access.
 
 ## Topology
 
@@ -15,12 +15,12 @@ CLI / CI (`pm_hub_` token) ─────────────────�
                                   pumiced host A                pumiced host B
 ```
 
-- `pumiced` nodes never need public IP addresses: `pumice-hub` polls `/v1/node/status` and places sandboxes over your private network (`Tailscale`, `WireGuard`, or LAN HTTPS).
-- Untrusted GitHub workflows talk through `pumice-hub`'s lease proxy (`/v1/fleet/leases/{id}/proxy/*`); trusted clients on your private network can also receive direct host endpoints with short-lived host-scoped lease tokens (`--access-mode hybrid|direct`).
+- `pumiced` nodes never need public IP addresses. `pumice-hub` polls `/v1/node/status` and places sandboxes over your private network (`Tailscale`, `WireGuard`, or LAN HTTPS).
+- Untrusted GitHub workflows talk through the `pumice-hub` lease proxy at `/v1/fleet/leases/{id}/proxy/*`. Trusted clients on your private network can receive direct host endpoints with short-lived host-scoped lease tokens via `--access-mode hybrid` or `--access-mode direct`.
 
 ## 1. Prepare host `pumiced` nodes
 
-On each Linux `/dev/kvm` host, verify `pumice doctor` and run `pumiced` bound to its private/VPN IP (or behind a local TLS reverse proxy) with a 32+ character `PUMICE_HTTP_AUTH_TOKEN` and optional scheduling labels (for example `--label tier=untrusted-pr`). See [quickstart-remote-macos.md](quickstart-remote-macos.md) for `pumiced` gateway setup options.
+On each Linux `/dev/kvm` host, verify `pumice doctor` and start `pumiced` bound to its private or VPN IP (or behind a local TLS reverse proxy) with a `PUMICE_HTTP_AUTH_TOKEN` of at least 32 characters and optional scheduling labels such as `--label tier=untrusted-pr`. See [quickstart-remote-macos.md](quickstart-remote-macos.md) for `pumiced` gateway setup options.
 
 ## 2. Run `pumice-hub` under `systemd --user`
 
@@ -36,7 +36,7 @@ On each Linux `/dev/kvm` host, verify `pumice doctor` and run `pumiced` bound to
    chmod 0600 ~/.config/pumice/pumice-hub.env
    ```
 
-   Keep `PUMICE_HUB_BIND=127.0.0.1:8444` behind Caddy/nginx/Tailscale Serve TLS termination. If binding directly to a private non-loopback IP, set `PUMICE_HUB_ALLOW_REMOTE=true` (requires `PUMICE_HUB_ADMIN_TOKEN` >= 32 characters).
+   Keep `PUMICE_HUB_BIND=127.0.0.1:8444` behind Caddy, nginx, or Tailscale Serve TLS termination. If binding directly to a private non-loopback IP, set `PUMICE_HUB_ALLOW_REMOTE=true`, which requires `PUMICE_HUB_ADMIN_TOKEN` to have at least 32 characters.
 
 2. Install the unit from [pumice-hub.service.template](../tools/pumice-release/systemd/pumice-hub.service.template), substituting `__BIN_DIR__`, then start it:
 
@@ -61,11 +61,11 @@ pumice fleet profile add prod \
 pumice fleet profile ls
 ```
 
-`pumice fleet` resolves `--hub`, `--token`, `--ca-cert`, and `--hub-profile` (or `PUMICE_HUB_URL`, `PUMICE_HUB_TOKEN`, `PUMICE_HUB_CA_CERT`, `PUMICE_HUB_PROFILE`) before falling back to the active hub profile.
+`pumice fleet` resolves `--hub`, `--token`, `--ca-cert`, and `--hub-profile` (or `PUMICE_HUB_URL`, `PUMICE_HUB_TOKEN`, `PUMICE_HUB_CA_CERT`, and `PUMICE_HUB_PROFILE`) before falling back to the active hub profile.
 
 ## 4. Enroll hosts, policies, and leases
 
-Enroll hosts referencing environment variables from `pumice-hub.env` (`env:VAR`) or `file:/path` so host secrets are stored as references rather than raw tokens in SQLite:
+Enroll hosts using environment variables from `pumice-hub.env` (`env:VAR`) or `file:/path` so host secrets are stored as references rather than raw tokens in SQLite:
 
 ```bash
 pumice fleet host add kvm-eu-1 \
@@ -113,7 +113,7 @@ pumice fleet lease ls
 pumice fleet lease release <lease-id>
 ```
 
-## 5. Declarative `WarmSpec` prewarming & `main`-branch cache refresh
+## 5. Declarative `WarmSpec` prewarming and `main`-branch cache refresh
 
 Declare your repository baseline in `pumice.toml` under `[warm]`:
 
@@ -141,13 +141,13 @@ pumice fleet warm --from-config
 pumice fleet warm --from-config --force-refresh-cache
 ```
 
-For automated refreshes on `main` pushes with a `RW` OIDC policy (so PR jobs remain `RO` only), see [docs/examples/fleet-warm-main.yml](examples/fleet-warm-main.yml).
+For automated refreshes on `main` pushes with a `RW` OIDC policy (keeping PR jobs `RO` only), see [docs/examples/fleet-warm-main.yml](examples/fleet-warm-main.yml).
 
-For keyless CI offloading and execution-verified AI PR review, see:
-- [actions/pumice-run/README.md](../actions/pumice-run/README.md) — GitHub Action (`id-token: write`, CAS/tar sync, read-only `CacheKey`, rollback retries)
-- [examples/verified_pr_reviewer/README.md](../examples/verified_pr_reviewer/README.md) and [docs/examples/verified-ai-review.yml](examples/verified-ai-review.yml) — PoC-verified PR reviewer that rolls back and suppresses unreproduced guesses
+For keyless CI offloading and execution-verified AI PR review, read:
+- [actions/pumice-run/README.md](../actions/pumice-run/README.md) for the GitHub Action (`id-token: write`, CAS or tar sync, read-only `CacheKey` mounts, and rollback retries).
+- [examples/verified_pr_reviewer/README.md](../examples/verified_pr_reviewer/README.md) and [docs/examples/verified-ai-review.yml](examples/verified-ai-review.yml) for the PoC-verified PR reviewer that rolls back and suppresses unreproduced guesses.
 
-## 6. Host maintenance (`drain` / `undrain`)
+## 6. Host maintenance with `drain` and `undrain`
 
 Before upgrading `pumiced` or rebooting a KVM node:
 
@@ -156,11 +156,11 @@ pumice fleet host drain kvm-eu-1   # Stops new placements while active leases fi
 pumice fleet host undrain kvm-eu-1 # Returns host to READY/OFFLINE scheduling
 ```
 
-## 7. NAT Reverse Tunnel (`tunnel://<host_id>`)
+## 7. NAT reverse tunnel (`tunnel://<host_id>`)
 
-KVM hosts behind home routers, carrier NAT, or restrictive firewalls can serve leases with **zero open inbound TCP ports** by initiating an outbound TLS WebSocket tunnel back to `pumice-hub`.
+KVM hosts behind home routers, carrier NAT, or restrictive firewalls can serve leases with **zero open inbound TCP ports** by opening an outbound TLS WebSocket tunnel back to `pumice-hub`.
 
-1. Enroll the host in `pumice-hub` with the virtual `tunnel://<host_id>` endpoint scheme (the suffix after `tunnel://` must match `host_id`) and a file or env operator token reference:
+1. Enroll the host in `pumice-hub` with the virtual `tunnel://<host_id>` endpoint scheme (where the suffix after `tunnel://` matches `host_id`) and a `file:` or `env:` operator token reference:
 
 ```bash
 pumice fleet host add kvm-nat-1 \
@@ -169,7 +169,7 @@ pumice fleet host add kvm-nat-1 \
   --label tier=untrusted-pr
 ```
 
-2. Start `pumiced` on the KVM host pointing at `pumice-hub` (you may omit `--http-addr` for tunnel-only mode, or run both together):
+2. Start `pumiced` on the KVM host pointing at `pumice-hub`. Omit `--http-addr` for tunnel-only mode, or run both together:
 
 ```bash
 pumiced \
@@ -182,13 +182,13 @@ pumiced \
 ```
 
 - `pumiced` maintains an authenticated RFC 6455 connection (`GET /v1/fleet/hosts/{id}/tunnel`), responds to WebSocket `Ping` keepalives, and reconnects with exponential backoff.
-- For managed hosts, `pumice daemon install` accepts `--hub-tunnel-url`, `--hub-host-id`, `--hub-ca-cert`, and a `0600` `--hub-env-file` (containing `PUMICE_HUB_TUNNEL_TOKEN=...`) to generate a hardened `systemd --user` service.
-- While disconnected, `pumice fleet host ls` reports `TUNNEL=-` (`tunnel_connected: false`) and the scheduler excludes the host.
-- `DIRECT` leases skip `tunnel://` hosts; `HYBRID` leases automatically clamp to `PROXY` (`direct = null`) and route runner traffic through `/v1/fleet/leases/{id}/proxy` over the tunnel.
+- For managed hosts, `pumice daemon install` accepts `--hub-tunnel-url`, `--hub-host-id`, `--hub-ca-cert`, and a `0600` `--hub-env-file` containing `PUMICE_HUB_TUNNEL_TOKEN=...` to generate a hardened `systemd --user` service.
+- While disconnected, `pumice fleet host ls` reports `TUNNEL=-` (`tunnel_connected: false`), and the scheduler excludes the host.
+- `DIRECT` leases skip `tunnel://` hosts. `HYBRID` leases clamp to `PROXY` (`direct = null`) and route runner traffic through `/v1/fleet/leases/{id}/proxy` over the tunnel.
 
-## 8. Cold-Node S3 / Cloudflare R2 Lazy Hydration
+## 8. Cold-node S3 and Cloudflare R2 lazy hydration
 
-Newly joined or scaled-out KVM hosts can hydrate missing `pumice-cas` workspace blobs and immutable `CacheKey` volumes on demand from an S3-compatible object store (AWS S3, Cloudflare R2, MinIO) without eagerly syncing the entire fleet.
+Newly joined or scaled-out KVM hosts can hydrate missing `pumice-cas` workspace blobs and immutable `CacheKey` volumes on demand from an S3-compatible object store (AWS S3, Cloudflare R2, or MinIO) without syncing the entire fleet up front.
 
 Configure each `pumiced` worker with shared bucket credentials:
 
@@ -204,12 +204,12 @@ pumiced \
   --artifact-s3-secret-key "$S3_SECRET_ACCESS_KEY"
 ```
 
-- **Lazy CAS workspace hydration**: `POST /v1/cas/missing-blobs` and `GET /v1/cas/blobs/{digest}` transparently pull missing blobs from `cas/v1/<d[0..2]>/<d[2..4]>/<digest>` and verify SHA-256 digests before persisting locally; `PUT /v1/cas/blobs/{digest}` publishes verified blobs asynchronously.
-- **Atomic `CacheKey` publish & single-flight hydrate**: `POST /v1/fleet/warm` auto-publishes refreshed cache volumes via `POST /v1/caches/{key}/publish` (uploading `caches/v1/<key>.img.gz` before the SHA-256 manifest `caches/v1/<key>.json`). When `POST /v1/fleet/leases` places a lease requesting `cache_key` onto a cold host advertising `artifact_store_configured: true`, `pumice-hub` calls `POST /v1/caches/{key}/hydrate`, verifies compressed bounds and SHA-256, imports the read-only `0o444` base atomically, and attaches it to the sandbox. Operators can also trigger both manually via `pumice cache publish <key> --remote ...` and `pumice cache hydrate <key> --remote ...`.
+- **Lazy CAS workspace hydration.** `POST /v1/cas/missing-blobs` and `GET /v1/cas/blobs/{digest}` pull missing blobs from `cas/v1/<d[0..2]>/<d[2..4]>/<digest>` and verify SHA-256 digests before persisting locally. `PUT /v1/cas/blobs/{digest}` publishes verified blobs asynchronously.
+- **Atomic `CacheKey` publish and single-flight hydrate.** `POST /v1/fleet/warm` auto-publishes refreshed cache volumes via `POST /v1/caches/{key}/publish`, uploading `caches/v1/<key>.img.gz` before the SHA-256 manifest `caches/v1/<key>.json`. When `POST /v1/fleet/leases` places a lease requesting `cache_key` onto a cold host advertising `artifact_store_configured: true`, `pumice-hub` calls `POST /v1/caches/{key}/hydrate`, verifies compressed bounds and SHA-256, imports the read-only `0o444` base atomically, and attaches it to the sandbox. Operators can also trigger both manually via `pumice cache publish <key> --remote ...` and `pumice cache hydrate <key> --remote ...`.
 
-## 9. Native Hub TLS / mTLS & Prometheus Observability
+## 9. Native hub TLS, mTLS, and Prometheus observability
 
-`pumice-hub` can terminate HTTPS and WebSocket (`wss://`) traffic directly with `rustls`, optionally verify client certificates (mTLS), and expose Prometheus metrics + structured security audit logs:
+`pumice-hub` can terminate HTTPS and WebSocket (`wss://`) traffic directly with `rustls`, optionally verify client certificates (mTLS), and expose Prometheus metrics and structured security audit logs:
 
 ```bash
 pumice-hub \
@@ -222,14 +222,14 @@ pumice-hub \
   --metrics-bind 127.0.0.1:9091
 ```
 
-- **Native TLS & mTLS**: `--tls-cert` + `--tls-key` enable HTTPS + `wss://` on `--bind`; adding `--tls-client-ca` enforces mutual TLS against that CA bundle (loopback or reverse-proxy setups without client certs omit `--tls-client-ca`).
-- **Prometheus & fleet metrics**: `--metrics-bind` serves unauthenticated Prometheus `0.0.4` gauges and counters (`pumice_hub_hosts_total`, `pumice_hub_hosts_tunnel_connected`, `pumice_hub_hosts_artifact_store_configured`, `pumice_hub_leases_created_total`, `pumice_hub_tunnels_events_total`, `pumice_hub_cache_hydrations_total`, `pumice_hub_oidc_verifications_total`) at `GET /metrics` (loopback-only unless `--allow-remote`). Fleet admins can also scrape `GET /v1/fleet/metrics` on the authenticated control plane.
-- **Structured audit logs**: Control-plane security and lifecycle events (host enrollment/drain/removal, lease create/release/reap, tunnel connect/reject/disconnect, OIDC verification denials) log under tracing target `pumice_hub::audit` without leaking bearer tokens or secrets.
+- **Native TLS and mTLS.** Passing `--tls-cert` and `--tls-key` enables HTTPS and `wss://` on `--bind`. Adding `--tls-client-ca` enforces mutual TLS against that CA bundle. Loopback or reverse-proxy setups without client certs omit `--tls-client-ca`.
+- **Prometheus and fleet metrics.** `--metrics-bind` serves unauthenticated Prometheus `0.0.4` gauges and counters (`pumice_hub_hosts_total`, `pumice_hub_hosts_tunnel_connected`, `pumice_hub_hosts_artifact_store_configured`, `pumice_hub_leases_created_total`, `pumice_hub_tunnels_events_total`, `pumice_hub_cache_hydrations_total`, and `pumice_hub_oidc_verifications_total`) at `GET /metrics` on loopback unless `--allow-remote` is set. Fleet admins can also scrape `GET /v1/fleet/metrics` on the authenticated control plane.
+- **Structured audit logs.** Control-plane security and lifecycle events (host enrollment, drain, or removal, lease creation, release, or reaping, tunnel connect, reject, or disconnect, and OIDC verification denials) log under tracing target `pumice_hub::audit` without leaking bearer tokens or secrets.
 
-## 10. Streaming Tunnel Proxy & Fleet MCP (`pumice mcp --hub`)
+## 10. Streaming tunnel proxy and fleet MCP (`pumice mcp --hub`)
 
-- **Streaming reverse-proxy responses**: `pumice-tunnel` (`ResponseStart`, `ResponseChunk`, `ResponseEnd`, `Cancel` binary frames) and `pumice-hub`'s lease proxy stream `POST /v1/fleet/leases/{id}/proxy/v1/sandboxes/{id}/run/stream` (`application/x-ndjson`) and `text/event-stream` responses incrementally across both `tunnel://` and direct hosts without full-body buffering. Downstream client disconnects propagate `TunnelMessage::Cancel` upstream to abort in-flight host execution.
-- **Fleet MCP stdio bridge**: Agents and IDEs can connect directly through `pumice-hub` instead of targeting a single `pumiced` host:
+- **Streaming reverse-proxy responses.** `pumice-tunnel` (`ResponseStart`, `ResponseChunk`, `ResponseEnd`, and `Cancel` binary frames) and the `pumice-hub` lease proxy stream `POST /v1/fleet/leases/{id}/proxy/v1/sandboxes/{id}/run/stream` (`application/x-ndjson`) and `text/event-stream` responses incrementally across both `tunnel://` and direct hosts without full-body buffering. Downstream client disconnects propagate `TunnelMessage::Cancel` upstream to abort in-flight host execution.
+- **Fleet MCP stdio bridge.** Agents and IDEs can connect directly through `pumice-hub` instead of targeting a single `pumiced` host:
 
 ```bash
 # Acquire an ephemeral PROXY lease (allow_mcp=true), bridge stdio MCP JSON-RPC, and release on EOF
@@ -242,4 +242,4 @@ pumice mcp --hub https://hub.example:8444 --hub-token "$PUMICE_HUB_TOKEN" --leas
 pumice mcp config --hub https://hub.example:8444 --label tier=untrusted-pr --client claude-code
 ```
 
-Use `--keep-lease` to retain an auto-created ephemeral lease after the MCP session exits.
+Pass `--keep-lease` to retain an auto-created ephemeral lease after the MCP session exits.

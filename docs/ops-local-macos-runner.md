@@ -1,17 +1,17 @@
 # Self-hosted macOS CI runner (`dockur/macos` on Proxmox KVM)
 
-Pumice CI's `macos-cli` job checks `pumice-cli` and `pumice-cas` across both `x86_64-apple-darwin` and `aarch64-apple-darwin`. By default it runs on GitHub-hosted `macos-latest`, and only for PRs touching CLI/CAS/Proto/Cargo files.
+Pumice CI's `macos-cli` job checks `pumice-cli` and `pumice-cas` across both `x86_64-apple-darwin` and `aarch64-apple-darwin`. By default it runs on GitHub-hosted `macos-latest`, and only for PRs touching CLI, CAS, Proto, or Cargo files.
 
-If you want PRs to use a fast self-hosted runner without waiting in GitHub's hosted macOS queue, you can set repository variable `USE_LOCAL_MACOS_RUNNER=true`.
+To route PRs to a self-hosted runner instead of waiting in GitHub's hosted macOS queue, set the repository variable `USE_LOCAL_MACOS_RUNNER=true`.
 
 ## Host requirements (`dockur/macos`)
 
 `dockur/macos` requires `x86_64` `/dev/kvm` and `/dev/net/tun` inside Docker.
 
-- On **Proxmox LXC**, you can pass KVM through from the PVE host without rebuilding as a full VM (`pct set <ctid> -dev0 /dev/kvm,mode=0666` plus `mknod -m 666 /dev/kvm c 10 232` inside the running CT if not rebooting) and use rootful Docker (`dockerd`).
-- On a **Proxmox KVM VM**, configure CPU type `host` (with nested KVM enabled if needed), `8 GiB+` RAM (`RAM_SIZE: "8G"`), and `80 GiB+` disk (`DISK_SIZE: "80G"`).
+- On **Proxmox LXC**, pass KVM through from the PVE host without rebuilding as a full VM (`pct set <ctid> -dev0 /dev/kvm,mode=0666` plus `mknod -m 666 /dev/kvm c 10 232` inside the running container if not rebooting) and use rootful Docker (`dockerd`).
+- On a **Proxmox KVM VM**, configure CPU type `host` with nested KVM enabled if needed, at least `8 GiB` RAM (`RAM_SIZE: "8G"`), and at least `80 GiB` disk (`DISK_SIZE: "80G"`).
 
-> Note: Apple's macOS EULA restricts running macOS to Apple-branded hardware. Use `dockur/macos` only for personal/homelab PR testing, and keep official release builds (`.github/workflows/release.yml`) on GitHub-hosted `macos-latest`.
+> Note: Apple's macOS EULA restricts running macOS to Apple-branded hardware. Use `dockur/macos` only for personal or homelab PR testing, and keep official release builds (`.github/workflows/release.yml`) on GitHub-hosted `macos-latest`.
 
 ## 1. Boot `dockur/macos` inside the KVM VM
 
@@ -38,11 +38,11 @@ services:
     restart: unless-stopped
 ```
 
-Start with `docker compose up -d` and complete initial macOS setup via `http://127.0.0.1:8006` (via SSH port-forward).
+Start the container with `docker compose up -d` and complete initial macOS setup at `http://127.0.0.1:8006` over an SSH port-forward.
 
 ## 2. Install Xcode CLT, `protoc`, Rust, and GitHub Actions runner (`osx-x64`)
 
-Inside the macOS guest (via Terminal or SSH once Remote Login is enabled). Because Homebrew dropped Intel (`x86_64`) macOS support, install official prebuilt `protoc` directly into `/usr/local/bin`:
+Run the following commands inside the macOS guest in Terminal or over SSH after enabling Remote Login. Because Homebrew dropped Intel (`x86_64`) macOS support, install the official prebuilt `protoc` directly into `/usr/local/bin`:
 
 ```bash
 xcode-select --install
@@ -76,10 +76,10 @@ printf '%s\n' "$HOME/.cargo/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" > 
 
 ## 3. Enable the opt-in repository variable
 
-Once `dev-gtr7-macos-1` shows `Online` under GitHub Runners with labels `self-hosted`, `macOS`, `X64`, `local`:
+Once `dev-gtr7-macos-1` shows `Online` under GitHub Runners with labels `self-hosted`, `macOS`, `X64`, and `local`:
 
 ```bash
 gh variable set USE_LOCAL_MACOS_RUNNER --repo pumice-sh/pumice --body "true"
 ```
 
-When enabled, PRs opened by the repo owner will route `macos-cli` to `[self-hosted, macOS, local]` (running native `x86_64` tests + `aarch64-apple-darwin` cross-check), while external fork PRs and `release.yml` remain on GitHub-hosted `macos-latest`.
+When enabled, PRs opened by the repo owner route `macos-cli` to `[self-hosted, macOS, local]`, running native `x86_64` tests and `aarch64-apple-darwin` cross-checks. External fork PRs and `release.yml` remain on GitHub-hosted `macos-latest`.

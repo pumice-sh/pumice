@@ -1,16 +1,16 @@
 # Remote macOS quickstart
 
-MicroVMs require Linux `/dev/kvm`. On macOS (or any non-KVM laptop), keep your editor and coding agent local, and send MCP calls and workspace deltas to `pumiced` running on a Linux KVM host.
+MicroVMs require Linux `/dev/kvm`. On macOS or any non-KVM laptop, keep your editor and coding agent local, and send MCP calls and workspace deltas to `pumiced` on a Linux KVM host.
 
 ## 1. Start `pumiced` on the Linux `/dev/kvm` host
 
-First make sure the Linux host passes `pumice doctor` and has an active sandbox or warm checkpoint (see the [local Linux quickstart](quickstart-linux.md)). Then expose the HTTP/MCP gateway using one of three transports.
+Verify that the Linux host passes `pumice doctor` and has an active sandbox or warm checkpoint, as described in the [local Linux quickstart](quickstart-linux.md). Then expose the HTTP and MCP gateway using one of three transports.
 
-`pumiced` speaks plain HTTP, so pass the operator token via `PUMICE_HTTP_AUTH_TOKEN` (minimum 32 characters for non-loopback binds) rather than exposing it in shell arguments.
+`pumiced` speaks plain HTTP, so pass the operator token through `PUMICE_HTTP_AUTH_TOKEN` instead of shell arguments. Non-loopback binds require a token of at least 32 characters.
 
-### Option A: TLS reverse proxy in front of loopback `pumiced` (recommended for LAN)
+### Option A. TLS reverse proxy in front of loopback `pumiced`
 
-Keep `pumiced` bound to `127.0.0.1:8080` and terminate HTTPS on `:8443` with Caddy, nginx, or Tailscale Serve:
+This is the recommended option for a LAN. Keep `pumiced` bound to `127.0.0.1:8080` and terminate HTTPS on port `:8443` with Caddy, nginx, or Tailscale Serve:
 
 ```bash
 export PUMICE_HTTP_AUTH_TOKEN="$(openssl rand -hex 24)"
@@ -18,18 +18,18 @@ pumiced --http-addr 127.0.0.1:8080
 # Forward https://kvm-host:8443 -> http://127.0.0.1:8080 in Caddy/nginx/Tailscale Serve
 ```
 
-### Option B: Direct non-loopback bind over Tailscale
+### Option B. Direct non-loopback bind over Tailscale
 
-If `pumiced` binds directly to a Tailscale or WireGuard interface, pass `--http-allow-remote` and export `PUMICE_HTTP_AUTH_TOKEN` (`>= 32` characters):
+To bind `pumiced` directly to a Tailscale or WireGuard interface, pass `--http-allow-remote` and export `PUMICE_HTTP_AUTH_TOKEN` with at least 32 characters:
 
 ```bash
 export PUMICE_HTTP_AUTH_TOKEN="$(openssl rand -hex 24)"
 pumiced --http-addr <tailscale-ip>:8080 --http-allow-remote
 ```
 
-### Option C: SSH tunnel (keeps `pumiced` on loopback)
+### Option C. SSH tunnel
 
-If you do not want to open firewall ports or manage TLS certificates, bind `pumiced` to `127.0.0.1` on the Linux host and forward it over SSH from your Mac:
+To keep `pumiced` on loopback without opening firewall ports or managing TLS certificates, bind `pumiced` to `127.0.0.1` on the Linux host and forward it over SSH from your Mac:
 
 ```bash
 # On the Linux host:
@@ -42,7 +42,7 @@ ssh -N -L 8080:127.0.0.1:8080 user@kvm-host
 
 ## 2. Save a remote profile on macOS
 
-`pumice remote` stores named connection profiles in `~/.config/pumice/config.json` with `0600` file permissions (override the path with `PUMICE_CONFIG`).
+`pumice remote` stores named connection profiles in `~/.config/pumice/config.json` with `0600` file permissions. Set `PUMICE_CONFIG` to override that path.
 
 ```bash
 # HTTPS with a private or self-signed CA certificate:
@@ -67,9 +67,9 @@ pumice remote use kvm-box
 pumice remote rm tunnel-box
 ```
 
-## 3. Mint a scoped Agent token
+## 3. Mint a scoped agent token
 
-Operator tokens can access `/v1/**`, `/v1/cas/**`, and `/v1/agent-tokens`. Never hand an operator token to an LLM coding agent. Instead, mint a short-lived Agent token confined to one sandbox and one CAS workspace branch:
+Operator tokens can access `/v1/**`, `/v1/cas/**`, and `/v1/agent-tokens`. Never give an operator token to an LLM coding agent. Mint a short-lived agent token confined to one sandbox and one CAS workspace branch instead:
 
 ```bash
 pumice token mint \
@@ -98,11 +98,11 @@ pumice token ls
 pumice token revoke <TOKEN_ID>
 ```
 
-An Agent token can only call `POST /mcp`. Requests to `/v1/**` return HTTP `403`, and tool calls targeting a different sandbox or branch return JSON-RPC `-32003`.
+An agent token can call only `POST /mcp`. Requests to `/v1/**` return HTTP `403`, and tool calls targeting a different sandbox or branch return JSON-RPC `-32003`.
 
 ## 4. Configure Claude Code, Cursor, or Codex
 
-Generate the client config snippet using `pumice mcp config` (note `--remote-profile`, since `--profile` selects the local `full|agent` tool surface on `pumice mcp`):
+Generate the client config snippet with `pumice mcp config`. Pass `--remote-profile` here, because `--profile` selects the local `full` or `agent` tool set on `pumice mcp`:
 
 ```bash
 pumice mcp config --client claude-code --remote-profile kvm-box
@@ -111,7 +111,7 @@ pumice mcp config --client codex --remote-profile kvm-box
 pumice mcp config --client generic --remote-url https://kvm-host:8443 --ca-cert ~/.config/pumice/ca.pem
 ```
 
-By default `pumice mcp config` references `${PUMICE_AGENT_TOKEN}` instead of writing secrets into config files (pass `--inline-token` only if you want the literal token embedded). Each generated entry launches `pumice mcp` locally as a stdout-clean stdio-to-HTTP bridge:
+By default, `pumice mcp config` references `${PUMICE_AGENT_TOKEN}` instead of writing secrets into config files. Pass `--inline-token` only when you want the literal token embedded. Each generated entry launches `pumice mcp` locally as a stdout-clean stdio-to-HTTP bridge:
 
 ```bash
 pumice mcp --remote-url https://kvm-host:8443 --token "$PUMICE_AGENT_TOKEN" --ca-cert ~/.config/pumice/ca.pem
@@ -132,7 +132,7 @@ pumice workspace push --profile kvm-box --branch feature/base ./my-repo
 pumice workspace push --remote https://kvm-host:8443 --token "$PUMICE_OPERATOR_TOKEN" --ca-cert ~/.config/pumice/ca.pem --branch feature/base ./my-repo
 ```
 
-Once the agent finishes working on `feature/agent`, run `workspace pull` with `--dry-run` first to inspect the unified diff and check for high-risk file warnings:
+When the agent finishes working on `feature/agent`, run `workspace pull --dry-run` first to inspect the unified diff and check for high-risk file warnings:
 
 ```bash
 pumice workspace pull \
@@ -155,17 +155,17 @@ pumice workspace pull \
   ./my-repo
 ```
 
-Changes touching `.git` or `.git/**` are always rejected. Changes touching host auto-execution files (`.vscode/**`, `.cursor/**`, `.claude/**`, `.github/workflows/**`, `.envrc`, `Makefile`, `GNUmakefile`, `build.rs`, `package.json`, `pyproject.toml`, `Cargo.toml`) are blocked by default until you inspect them with `--dry-run` and pass `--allow-high-risk`. See the [security model](security-model.md) for details.
+Changes touching `.git` or `.git/**` are always rejected. Changes touching host auto-execution files (`.vscode/**`, `.cursor/**`, `.claude/**`, `.github/workflows/**`, `.envrc`, `Makefile`, `GNUmakefile`, `build.rs`, `package.json`, `pyproject.toml`, and `Cargo.toml`) are blocked by default until you inspect them with `--dry-run` and pass `--allow-high-risk`. See the [security model](security-model.md) for details.
 
 ## Troubleshooting
 
 ### TLS verification errors
 
-Pass `--ca-cert <PATH>` (or set `PUMICE_CA_CERT`) when using an internal or self-signed CA. If you see TLS record/handshake errors on `https://`, verify that a TLS proxy (Caddy/nginx/Tailscale Serve) is terminating TLS in front of `pumiced`, since `pumiced` itself speaks plain HTTP.
+When using an internal or self-signed CA, pass `--ca-cert <PATH>` or set `PUMICE_CA_CERT`. If you see TLS record or handshake errors on `https://`, verify that a TLS proxy (Caddy, nginx, or Tailscale Serve) terminates TLS in front of `pumiced`, because `pumiced` speaks plain HTTP.
 
 ### `-32003` scope mismatch in MCP
 
-Your Agent token is bound to a specific `--sandbox` or `--branch`. Either mint a new token for the target sandbox/branch or omit `sandbox_id` / `target_branch` so `pumiced` applies the token's bound values.
+Your agent token is bound to a specific `--sandbox` or `--branch`. Mint a new token for the target sandbox or branch, or omit `sandbox_id` and `target_branch` so `pumiced` applies the token's bound values.
 
 ### `401` invalid or expired token
 
@@ -173,4 +173,4 @@ Check `--ttl` on `pumice token mint` and inspect active tokens with `pumice toke
 
 ### Connection refused on `127.0.0.1:8080`
 
-Verify the `ssh -N -L 8080:127.0.0.1:8080` tunnel is active and `pumiced` was started with `--http-addr 127.0.0.1:8080`.
+Verify that the `ssh -N -L 8080:127.0.0.1:8080` tunnel is active and that `pumiced` started with `--http-addr 127.0.0.1:8080`.

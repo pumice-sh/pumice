@@ -1,15 +1,15 @@
-# Execution-Verified AI PR Reviewer
+# Execution-verified AI PR reviewer
 
-Reference AI code reviewer backed by `pumice-hub` isolated KVM microVMs. Instead of posting unverified static LLM guesses onto pull requests, every candidate bug hypothesis is tested against the PR checkout inside a leased sandbox and rolled back in `<1 ms` between candidates:
+This reference AI code reviewer uses `pumice-hub` isolated KVM microVMs to verify findings before commenting on pull requests. The reviewer tests each candidate bug hypothesis against the PR checkout inside a leased sandbox and rolls back the VM in `<1 ms` between candidates:
 
-1. **Propose**: Either read candidate hypotheses from `--hypotheses-file` (deterministic CI/offline testing) or call an OpenAI-compatible `/chat/completions` endpoint against the PR diff.
-2. **Isolate & Sync**: Acquire a keyless GitHub OIDC (`id-token: write`) or static bearer lease on `tier=untrusted-pr` with optional read-only `CacheKey`, and push workspace files via `pumice-cas` or tar over `/v1/fleet/leases/{id}/proxy/*`.
-3. **Verify & Rollback**: Upload each hypothesis's PoC files, execute `verify_command`, classify as `verified` vs `false_positive`, run `merge_guard` over any `suggested_patch`, and call `POST .../rollback` (or cleanly reset the workspace when running on a cold/persistent-disk fallback returning HTTP `412`).
-4. **Report**: Publish ONLY verified findings and telemetry metrics via an idempotent PR comment (`<!-- pumice-verified-ai-review -->`). Unreproduced guesses stay silent.
+1. **Propose.** Read candidate hypotheses from `--hypotheses-file` for deterministic CI or offline testing, or call an OpenAI-compatible `/chat/completions` endpoint against the PR diff.
+2. **Isolate and sync.** Acquire a lease on `tier=untrusted-pr` with keyless GitHub OIDC (`id-token: write`) or a static bearer token, and attach an optional read-only `CacheKey`. Push workspace files through `pumice-cas` or tar over `/v1/fleet/leases/{id}/proxy/*`.
+3. **Verify and roll back.** Upload each hypothesis's PoC files, run `verify_command`, and classify the result as `verified` or `false_positive`. Run `merge_guard` over any `suggested_patch`, then call `POST .../rollback`. If a cold or persistent-disk fallback returns HTTP `412`, reset the workspace before the next candidate.
+4. **Report.** Publish only verified findings and telemetry metrics in an idempotent PR comment tagged with `<!-- pumice-verified-ai-review -->`. Unreproduced guesses stay silent.
 
-## Quick Start
+## Quick start
 
-### 1. Deterministic Dogfood Run (Local / Mock or Real Hub)
+### 1. Deterministic dogfood run against a local or real hub
 
 ```bash
 PUMICE_HUB_TOKEN=pm_hub_... \
@@ -20,7 +20,7 @@ node examples/verified_pr_reviewer/src/index.mjs \
   --report-md build/review.md
 ```
 
-### 2. Live LLM + Keyless GitHub OIDC
+### 2. Live LLM with keyless GitHub OIDC
 
 ```bash
 LLM_API_KEY=... \
@@ -34,15 +34,17 @@ node examples/verified_pr_reviewer/src/index.mjs \
   --post-pr-comment
 ```
 
-## Security Properties
+## Security properties
 
-- **Zero static fleet credentials on PRs**: Authenticates with `ACTIONS_ID_TOKEN_REQUEST_URL` / `ACTIONS_ID_TOKEN_REQUEST_TOKEN` mapped on `pumice-hub`.
-- **Safe PoC path validation**: Rejects absolute paths, `..`, backslashes, and `.git` targets before uploading `poc_files`.
-- **`merge_guard` enforcement**: Suggested patches touching `.git/`, `.github/workflows/`, `.cargo/config*`, `.env*`, or shell rc files are flagged and redacted unless `--allow-high-risk-patch` is passed.
+The reviewer enforces three boundaries on untrusted PR code:
+
+- **Zero static fleet credentials on PRs.** Authenticate with `ACTIONS_ID_TOKEN_REQUEST_URL` and `ACTIONS_ID_TOKEN_REQUEST_TOKEN` mapped on `pumice-hub`.
+- **Safe PoC path validation.** The uploader rejects absolute paths, `..`, backslashes, and `.git` targets before writing `poc_files`.
+- **Patch enforcement with `merge_guard`.** The reviewer flags and redacts any `suggested_patch` that touches `.git/`, `.github/workflows/`, `.cargo/config*`, `.env*`, or shell rc files unless you pass `--allow-high-risk-patch`.
 
 ## Tests
 
-Zero external npm dependencies (`Node.js >= 20`):
+The test suite requires `Node.js >= 20` and has zero external npm dependencies:
 
 ```bash
 node --test examples/verified_pr_reviewer/test/*.test.mjs

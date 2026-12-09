@@ -1,6 +1,6 @@
 # `pumice`
 
-Thin synchronous and asynchronous Python gRPC SDK for the Pumice microVM fork/rollback sandbox engine (`pumiced`).
+This package provides a synchronous and asynchronous Python gRPC SDK for `pumiced`, the Pumice microVM fork and rollback sandbox engine.
 
 ## Installation
 
@@ -8,14 +8,14 @@ Thin synchronous and asynchronous Python gRPC SDK for the Pumice microVM fork/ro
 pip install pumice
 ```
 
-From a local checkout (editable):
+Install an editable package from a local checkout:
 
 ```bash
 cd sdk/python
 uv pip install -e ".[dev]"
 ```
 
-## Quick Start (Sync — SWE-bench / RL Rollouts)
+## Synchronous quick start for SWE-bench and RL rollouts
 
 ```python
 from pumice import PumiceClient
@@ -33,7 +33,7 @@ with PumiceClient() as client:
         passed = pool.map(evaluate, patches, rollback_between=True)
 ```
 
-## Quick Start (Async)
+## Asynchronous quick start
 
 ```python
 import asyncio
@@ -52,7 +52,7 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-## Wave 3 Features (TLS/MITM Proxy, Persistent CoW Disks, Interactive PTY)
+## TLS MITM proxy, persistent CoW disks, and interactive PTY
 
 ```python
 from pumice import (
@@ -117,15 +117,17 @@ with PumiceClient() as client:
     client.delete_disk(disk.id)
 ```
 
-## Regenerating Protobuf Stubs
+## Regenerate protobuf stubs
+
+Run the stub generator from the repository root:
 
 ```bash
 sdk/python/scripts/gen_proto.sh
 ```
 
-## Multi-Host Fleet (`FleetClient` / `AsyncFleetClient`)
+## Multi-host fleet with `FleetClient` and `AsyncFleetClient`
 
-Connect to a [`pumice-hub`](../../docs/fleet-self-hosted.md) control plane (`PUMICE_HUB_URL` / `PUMICE_HUB_TOKEN`) to lease sandboxes across multiple KVM hosts using direct lease tokens or hub reverse proxy fallback:
+Connect to a [`pumice-hub` control plane](../../docs/fleet-self-hosted.md) configured with `PUMICE_HUB_URL` and `PUMICE_HUB_TOKEN` to lease sandboxes across multiple KVM hosts via direct lease tokens or the hub reverse proxy fallback:
 
 ```python
 from pumice import FleetClient

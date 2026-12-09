@@ -1,6 +1,6 @@
 # `@pumice-sh/sdk`
 
-Zero-dependency TypeScript ESM SDK for the Pumice microVM fork/rollback REST API (`pumiced`), targeting Node 22+ and Bun using native `fetch`.
+This zero-dependency TypeScript ESM SDK wraps the `pumiced` microVM fork and rollback REST API for Node 22+ and Bun with native `fetch`.
 
 ## Installation
 
@@ -8,7 +8,7 @@ Zero-dependency TypeScript ESM SDK for the Pumice microVM fork/rollback REST API
 npm install @pumice-sh/sdk
 ```
 
-From a local checkout:
+Build from a local checkout:
 
 ```bash
 cd sdk/typescript
@@ -16,7 +16,7 @@ npm ci
 npm run build
 ```
 
-## Quick Start
+## Quick start
 
 ```ts
 import { PumiceClient, isRunSuccess } from "@pumice-sh/sdk";
@@ -38,7 +38,7 @@ const client = new PumiceClient({
 }
 ```
 
-## Concurrent Rollout Pool
+## Concurrent rollout pool
 
 ```ts
 import { PumiceClient } from "@pumice-sh/sdk";
@@ -54,9 +54,9 @@ const results = await pool.map(patches, async (sb, patch) => {
 });
 ```
 
-## Zero-Trust Secret Placeholders & Hot-Reload
+## Zero-trust secret placeholders and hot reload
 
-Real host credentials are never sent to the guest or accepted inline (`secret_value` and `KEY=VAL` strings in `host_env_var` are rejected client-side):
+The SDK never sends real host credentials to the guest, and the client rejects inline `secret_value` fields or `KEY=VAL` strings in `host_env_var`:
 
 ```ts
 import { PumiceClient } from "@pumice-sh/sdk";
@@ -83,9 +83,9 @@ await sb.updateNetwork({
 await sb.reloadSecrets();
 ```
 
-## Multi-Host Fleet (`FleetClient`)
+## Multi-host fleet with `FleetClient`
 
-Connect to a [`pumice-hub`](../../docs/fleet-self-hosted.md) control plane (defaults to `PUMICE_HUB_URL` or `http://127.0.0.1:8444` and `PUMICE_HUB_TOKEN`) to schedule leases across hosts and operate them via direct or reverse-proxied data paths:
+Connect to a [`pumice-hub` control plane](../../docs/fleet-self-hosted.md) to schedule leases across hosts and operate them over direct or reverse-proxied data paths. The client reads `PUMICE_HUB_URL`, defaulting to `http://127.0.0.1:8444`, and `PUMICE_HUB_TOKEN`:
 
 ```ts
 import { FleetClient } from "@pumice-sh/sdk";
@@ -105,7 +105,7 @@ const res = await lease.run({ argv: ["/bin/sh", "-c", "cargo test --locked"] });
 await lease.rollback();
 ```
 
-## Development & Tests
+## Development and tests
 
 ```bash
 cd sdk/typescript
@@ -116,7 +116,7 @@ npm run build
 npm test
 ```
 
-To run the live KVM HTTP integration test against a running `pumiced` HTTP listener:
+Run the live KVM HTTP integration test against a running `pumiced` HTTP listener:
 
 ```bash
 PUMICE_LIVE_HTTP_URL=http://127.0.0.1:8080 \
