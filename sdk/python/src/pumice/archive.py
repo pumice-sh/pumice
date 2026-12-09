@@ -23,8 +23,6 @@ def pack_local_path(local_path: str | os.PathLike[str]) -> tuple[int, int, bytes
     Returns `(copy_format, mode, payload_bytes)`.
     """
     src = Path(local_path)
-    # Follow top-level symlinks (matching `pumice sandbox cp`), while preserving symlinks inside
-    # packed directories.
     st = src.stat()
     if stat.S_ISREG(st.st_mode):
         return (
@@ -41,7 +39,6 @@ def pack_local_path(local_path: str | os.PathLike[str]) -> tuple[int, int, bytes
                 files.sort()
                 if str(rel_root) != ".":
                     tf.add(root, arcname=rel_root.as_posix(), recursive=False)
-                # Pack symlinked directories as symlink entries rather than silently dropping them.
                 real_dirs: list[str] = []
                 for name in dirs:
                     full = Path(root) / name

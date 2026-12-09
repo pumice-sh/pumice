@@ -277,7 +277,6 @@ class MockPumiceHttpServer {
       return;
     }
 
-    // --- Sandboxes ---
     if (method === "POST" && path === "/v1/sandboxes") {
       this.nextSandboxSeq += 1;
       const id = `sb-${this.nextSandboxSeq}`;
@@ -624,7 +623,6 @@ class MockPumiceHttpServer {
       return;
     }
 
-    // --- Checkpoints ---
     if (method === "GET" && path === "/v1/checkpoints") {
       const parentFilter = url.searchParams.get("parent_checkpoint_id");
       const all = Array.from(this.checkpoints.values()).filter(
@@ -711,7 +709,6 @@ class MockPumiceHttpServer {
       return;
     }
 
-    // --- Disks ---
     if (method === "GET" && path === "/v1/disks") {
       this.sendJson(res, 200, { disks: Array.from(this.disks.values()) });
       return;
@@ -788,7 +785,6 @@ class MockPumiceHttpServer {
       }
     }
 
-    // --- Caches ---
     if (method === "GET" && path === "/v1/caches") {
       this.sendJson(res, 200, { caches: Array.from(this.caches.values()) });
       return;
@@ -823,7 +819,6 @@ class MockPumiceHttpServer {
       return;
     }
 
-    // --- Workspaces ---
     if (method === "GET" && path === "/v1/workspaces/branches") {
       this.sendJson(res, 200, { branches: Array.from(this.branches.values()) });
       return;
@@ -1156,7 +1151,6 @@ describe("@pumice-sh/sdk PumiceClient", () => {
       assert.deepEqual(rmCp.removed_checkpoint_ids, [cp1.checkpoint.id, cp0.checkpoint.id]);
     }
 
-    // Symbol.asyncDispose must have removed both sb and fork1.
     assert.equal(srv.sandboxes.has(disposedId), false);
     const deleteReq = srv.requests.find(
       (r) => r.method === "DELETE" && r.pathname === `/v1/sandboxes/${disposedId}`,
@@ -1186,7 +1180,6 @@ describe("@pumice-sh/sdk PumiceClient", () => {
     const srv = await startServer();
     const client = new PumiceClient({ baseUrl: srv.baseUrl });
 
-    // Plaintext secret_value must be blocked client-side before any HTTP call.
     await assert.rejects(
       () =>
         client.createSandbox({
@@ -1206,7 +1199,6 @@ describe("@pumice-sh/sdk PumiceClient", () => {
       },
     );
 
-    // Inline credential leak inside host_env_var must be blocked.
     await assert.rejects(
       () =>
         client.createSandbox({
@@ -1234,7 +1226,6 @@ describe("@pumice-sh/sdk PumiceClient", () => {
       InvalidArgumentError,
     );
 
-    // Reserved proxy env names (case-insensitive) must be blocked as secret names and in proxy env.
     for (const reserved of ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "NO_PROXY"]) {
       await assert.rejects(
         () =>
@@ -1260,7 +1251,6 @@ describe("@pumice-sh/sdk PumiceClient", () => {
       InvalidArgumentError,
     );
 
-    // Secret name in sandbox.env or sb.run({ env }) must be rejected.
     await assert.rejects(
       () =>
         client.createSandbox({
@@ -1276,7 +1266,6 @@ describe("@pumice-sh/sdk PumiceClient", () => {
       /conflicts with declared secret/,
     );
 
-    // Network enabled=false with rules, bare allowed_hosts string, or missing host source.
     await assert.rejects(
       () =>
         client.createSandbox({
@@ -1312,10 +1301,8 @@ describe("@pumice-sh/sdk PumiceClient", () => {
       InvalidArgumentError,
     );
 
-    // Zero HTTP requests should have been made by any of the client-side rejections above!
     assert.equal(srv.requests.length, 0);
 
-    // Relative host_file_path and workspace host_repo_path resolve to absolute paths; sb.run rejects secret key in env.
     await using sb = await client.createSandbox({
       secret_placeholders: [
         {
@@ -1402,7 +1389,6 @@ describe("@pumice-sh/sdk PumiceClient", () => {
     assert.deepEqual(sb.secretPlaceholders, {});
     await assert.rejects(() => sb.reloadSecrets(), PreconditionError);
 
-    // PTY sessions list & close
     srv.ptySessions.set(sb.id, [
       {
         session_id: "dev",
@@ -1438,7 +1424,6 @@ describe("@pumice-sh/sdk PumiceClient", () => {
     await using base = await client.createSandbox({ name: "pool-base" });
     const cp = await base.checkpoint({ name: "c0" });
 
-    // 1. Partial forkBatch failure must tear down already-forked siblings cleanly.
     srv.failForkAfter = 3;
     srv.forkAttempts = 0;
     await assert.rejects(
@@ -1446,10 +1431,8 @@ describe("@pumice-sh/sdk PumiceClient", () => {
       UnavailableError,
     );
     srv.failForkAfter = null;
-    // Only base should remain in server sandboxes!
     assert.deepEqual(Array.from(srv.sandboxes.keys()), [base.id]);
 
-    // 2. Concurrent RolloutPool map preserves input order and rolls back between tasks.
     {
       await using pool = client.rolloutPool(cp.checkpoint.id, { size: 3 });
       const items = [0, 1, 2, 3, 4, 5, 6];
@@ -1465,7 +1448,6 @@ describe("@pumice-sh/sdk PumiceClient", () => {
     }
     assert.deepEqual(Array.from(srv.sandboxes.keys()), [base.id]);
 
-    // 3. Rollback failure evicts broken sandbox & cleans it up without deadlocking.
     const pool2 = client.rolloutPool(cp.checkpoint.id, { size: 2 });
     await pool2.start();
     const badSb = pool2.sandboxes[0];
@@ -1476,7 +1458,6 @@ describe("@pumice-sh/sdk PumiceClient", () => {
     assert.equal(srv.sandboxes.has(badSb.id), false);
     assert.equal(pool2.sandboxes.length, 1);
 
-    // 4. If both fn and rollback fail, fn's original error is NOT masked.
     const remainingSb = pool2.sandboxes[0];
     assert.ok(remainingSb);
     srv.failRollbackIds.add(remainingSb.id);
@@ -1498,7 +1479,6 @@ describe("@pumice-sh/sdk PumiceClient", () => {
     const srv = await startServer();
     const client = new PumiceClient({ baseUrl: srv.baseUrl });
 
-    // Disks
     const disk = await client.createDisk({
       id: "build-cache",
       size_bytes: 64 * 1024 * 1024,
@@ -1526,7 +1506,6 @@ describe("@pumice-sh/sdk PumiceClient", () => {
     await client.deleteDisk("build-cache-2");
     assert.deepEqual(await client.listDisks(), []);
 
-    // Caches (`promoteCache`, `listCaches`, `deleteCache`, ephemeral sandbox attach, validation)
     await client.createDisk({
       id: "cache-seed",
       size_bytes: 32 * 1024 * 1024,
@@ -1555,7 +1534,6 @@ describe("@pumice-sh/sdk PumiceClient", () => {
     assert.deepEqual(await client.listCaches(), []);
     await client.deleteDisk("cache-seed");
 
-    // Workspaces
     const wsSnap = await client.snapshotWorkspace({
       host_path: "./repo-dir",
       branch: "main",
@@ -1676,7 +1654,6 @@ describe("@pumice-sh/sdk PumiceClient", () => {
       InvalidArgumentError,
     );
 
-    // Caller AbortController cancels request cleanly.
     srv.responseDelayMs = 150;
     const ac = new AbortController();
     setTimeout(() => ac.abort(), 15);
@@ -1686,7 +1663,6 @@ describe("@pumice-sh/sdk PumiceClient", () => {
     );
     srv.responseDelayMs = 0;
 
-    // Empty RolloutPool.map returns [] without forking.
     await using emptyPool = client.rolloutPool("cp-empty", { size: 2 });
     assert.deepEqual(await emptyPool.map([], async (_sb, x) => x), []);
     assert.deepEqual(emptyPool.sandboxes, []);
@@ -1696,7 +1672,6 @@ describe("@pumice-sh/sdk PumiceClient", () => {
     const srv = await startServer();
     const client = new PumiceClient({ baseUrl: srv.baseUrl });
 
-    // baseUrl with query/fragment and whitespace authToken handling.
     assert.throws(
       () => new PumiceClient({ baseUrl: `${srv.baseUrl}?bad=1` }),
       InvalidArgumentError,
@@ -1705,11 +1680,9 @@ describe("@pumice-sh/sdk PumiceClient", () => {
     await blankTokenClient.healthz();
     assert.equal(srv.requests.at(-1)?.headers.authorization, undefined);
 
-    // Per-request timeoutMs: 0 and NaN must throw InvalidArgumentError rather than falling back.
     await assert.rejects(() => client.healthz({ timeoutMs: 0 }), InvalidArgumentError);
     await assert.rejects(() => client.healthz({ timeoutMs: Number.NaN }), InvalidArgumentError);
 
-    // Pre-aborted signal and custom abort reason map to CANCELLED without hitting network.
     const reqCountBefore = srv.requests.length;
     const preAborted = new AbortController();
     preAborted.abort(new Error("pre-cancelled"));
@@ -1719,7 +1692,6 @@ describe("@pumice-sh/sdk PumiceClient", () => {
     );
     assert.equal(srv.requests.length, reqCountBefore);
 
-    // In-flight custom abort reason maps to CANCELLED (not UnavailableError).
     srv.responseDelayMs = 150;
     const customAc = new AbortController();
     setTimeout(() => customAc.abort(new Error("custom stop")), 15);
@@ -1729,7 +1701,6 @@ describe("@pumice-sh/sdk PumiceClient", () => {
     );
     srv.responseDelayMs = 0;
 
-    // Timeout while streaming response body (response.text()) must map to PumiceTimeoutError.
     const slowBodyClient = new PumiceClient({
       baseUrl: srv.baseUrl,
       fetch: async (_input, init) =>
@@ -1752,7 +1723,6 @@ describe("@pumice-sh/sdk PumiceClient", () => {
       (err: unknown) => err instanceof PumiceTimeoutError && err.code === "DEADLINE_EXCEEDED",
     );
 
-    // listSandboxes and listCheckpoints filter by labels accurately.
     await using sbA = await client.createSandbox({
       name: "labeled-a",
       labels: { env: "prod", team: "alpha" },
@@ -1776,7 +1746,6 @@ describe("@pumice-sh/sdk PumiceClient", () => {
       [cpA.checkpoint.id],
     );
 
-    // RolloutPool.close() while start() is in-flight waits for forkBatch teardown.
     srv.responseDelayMs = 60;
     const inflightStartPool = client.rolloutPool(cpA.checkpoint.id, { size: 2 });
     const startPromise = inflightStartPool.start();
@@ -1790,7 +1759,6 @@ describe("@pumice-sh/sdk PumiceClient", () => {
       0,
     );
 
-    // RolloutPool.close() during active map() never resurrects activeSandboxes in finally.
     const mapPool = client.rolloutPool(cpA.checkpoint.id, { size: 2 });
     await mapPool.start();
     let releaseTask!: () => void;
@@ -1817,7 +1785,6 @@ describe("@pumice-sh/sdk PumiceClient", () => {
       0,
     );
 
-    // Cleanup checkpoints created during test.
     await client.removeCheckpoint(cpB.checkpoint.id, { force: true });
     await client.removeCheckpoint(cpA.checkpoint.id, { force: true });
   });
@@ -1837,7 +1804,6 @@ describe("@pumice-sh/sdk PumiceClient", () => {
       ],
     });
 
-    // 1. Chunked partial-line NDJSON + split multi-byte UTF-8 + trailing line without newline.
     const emojiText = "hello 🚀 stream";
     const line1 = JSON.stringify({
       type: "stdout",
@@ -1895,7 +1861,6 @@ describe("@pumice-sh/sdk PumiceClient", () => {
       },
     ]);
 
-    // 2. Mid-stream error event is yielded cleanly.
     srv.runStreamChunks = [
       `${JSON.stringify({ type: "stdout", data_b64: "b2s=", data: "ok" })}\n`,
       `${JSON.stringify({ type: "error", code: "INTERNAL", message: "virtio console died" })}\n`,
@@ -1910,7 +1875,6 @@ describe("@pumice-sh/sdk PumiceClient", () => {
     ]);
     srv.runStreamChunks = null;
 
-    // 3. Early break cancels ReadableStream reader in finally (verified via spy).
     let readerCancelled = false;
     const spyClient = new PumiceClient({
       baseUrl: srv.baseUrl,
@@ -1947,7 +1911,6 @@ describe("@pumice-sh/sdk PumiceClient", () => {
     assert.equal(seen.length, 1);
     assert.equal(readerCancelled, true);
 
-    // 4. AbortController & timeout during stream map to CANCELLED / PumiceTimeoutError even on non-abort-aware stream.
     let slowStreamCancelled = false;
     const hangingClient = new PumiceClient({
       baseUrl: srv.baseUrl,
@@ -1972,7 +1935,6 @@ describe("@pumice-sh/sdk PumiceClient", () => {
           { argv: ["/bin/sleep", "10"] },
           { signal: ac.signal },
         )) {
-          // unreachable
         }
       },
       (err: unknown) => err instanceof PumiceError && err.code === "CANCELLED",
@@ -1986,24 +1948,20 @@ describe("@pumice-sh/sdk PumiceClient", () => {
           { argv: ["/bin/sleep", "10"] },
           { timeoutMs: 20 },
         )) {
-          // unreachable
         }
       },
       (err: unknown) => err instanceof PumiceTimeoutError && err.code === "DEADLINE_EXCEEDED",
     );
 
-    // 5. Zero-trust secret validation, invalid args, malformed NDJSON, and 404 handling.
     await assert.rejects(async () => {
       for await (const _ev of sb.runStream(["/bin/echo"], {
         env: { OPENAI_API_KEY: "sk-leak" },
       })) {
-        // unreachable
       }
     }, InvalidArgumentError);
 
     await assert.rejects(async () => {
       for await (const _ev of client.runCommandStream(sb.id, { argv: [] })) {
-        // unreachable
       }
     }, InvalidArgumentError);
 
@@ -2011,7 +1969,6 @@ describe("@pumice-sh/sdk PumiceClient", () => {
     await assert.rejects(
       async () => {
         for await (const _ev of client.runCommandStream(sb.id, { argv: ["/bin/true"] })) {
-          // unreachable
         }
       },
       (err: unknown) => err instanceof PumiceError && err.code === "INTERNAL",
@@ -2021,7 +1978,6 @@ describe("@pumice-sh/sdk PumiceClient", () => {
     await assert.rejects(
       async () => {
         for await (const _ev of client.runCommandStream(sb.id, { argv: ["/bin/true"] })) {
-          // unreachable
         }
       },
       (err: unknown) => err instanceof PumiceError && err.code === "INTERNAL",
@@ -2031,7 +1987,6 @@ describe("@pumice-sh/sdk PumiceClient", () => {
     await assert.rejects(
       async () => {
         for await (const _ev of client.runCommandStream("missing-sb", { argv: ["/bin/echo"] })) {
-          // unreachable
         }
       },
       (err: unknown) => err instanceof SandboxNotFoundError && err.httpStatus === 404,
@@ -2043,7 +1998,6 @@ describe("@pumice-sh/sdk PumiceClient", () => {
     const client = new PumiceClient({ baseUrl: srv.baseUrl });
     await using sb = await client.createSandbox({ name: "copy-vm" });
 
-    // 1. Binary & string single-file roundtrip with explicit mode.
     const binaryPayload = new Uint8Array([0x00, 0x01, 0x7f, 0x80, 0xfe, 0xff, 0x42]);
     const putBin = await sb.copyInBytes(binaryPayload, "/tmp/data.bin", { mode: 0o750 });
     assert.equal(putBin.bytes_written, binaryPayload.byteLength);
@@ -2063,7 +2017,6 @@ describe("@pumice-sh/sdk PumiceClient", () => {
     assert.equal(metaOut.total_bytes, 13);
     assert.equal(new TextDecoder().decode(metaOut.data), "hello pumice\n");
 
-    // 2. tar_gz and tar archive roundtrip + Content-Type fallback when X-Pumice-* headers are omitted.
     const fakeTarGz = new Uint8Array([0x1f, 0x8b, 0x08, 0x00, 0xaa, 0xbb, 0xcc]);
     const putArchive = await sb.copyInArchive(fakeTarGz, "/workspace");
     assert.equal(putArchive.bytes_written, fakeTarGz.byteLength);
@@ -2083,7 +2036,6 @@ describe("@pumice-sh/sdk PumiceClient", () => {
     await sb.copyInArchive(fakeTar, "/tmp/dir", CopyFormat.TAR);
     assert.deepEqual(await sb.copyOutArchive("/tmp/dir", CopyFormat.TAR), fakeTar);
 
-    // 3. Client-side validation rejects invalid paths, formats, and modes before HTTP.
     const reqsBefore = srv.requests.length;
     await assert.rejects(() => sb.copyInBytes("x", ""), InvalidArgumentError);
     await assert.rejects(() => sb.copyInBytes("x", "relative/path"), InvalidArgumentError);
@@ -2100,7 +2052,6 @@ describe("@pumice-sh/sdk PumiceClient", () => {
     );
     assert.equal(srv.requests.length, reqsBefore);
 
-    // 4. 404 and 413 error handling.
     await assert.rejects(
       () => client.copyFromSandbox(sb.id, "/tmp/does-not-exist"),
       (err: unknown) => err instanceof SandboxNotFoundError && err.httpStatus === 404,
@@ -2125,7 +2076,6 @@ describe("@pumice-sh/sdk PumiceClient", () => {
     );
     srv.forceRawErrorResponse = null;
 
-    // 5. Empty files, Uint8Array subarrays, mode=0, and header parsing edge cases (octal/invalid).
     const emptyPut = await sb.copyInBytes("", "/tmp/empty.txt", { mode: 0 });
     assert.equal(emptyPut.bytes_written, 0);
     const emptyMeta = await client.copyFromSandbox(sb.id, "/tmp/empty.txt");
@@ -2145,7 +2095,6 @@ describe("@pumice-sh/sdk PumiceClient", () => {
     const client = new PumiceClient({ baseUrl: srv.baseUrl });
     await using sb = await client.createSandbox({ name: "edge-vm" });
 
-    // 1. data_b64-only stdout/stderr & exit without explicit timed_out/cancelled fields.
     srv.runStreamChunks = [
       `${JSON.stringify({ type: "stdout", data_b64: Buffer.from("b64-only", "utf8").toString("base64") })}\n`,
       `${JSON.stringify({ type: "exit", exit_code: -1, signal: 9, status: CommandExitStatus.TIMED_OUT, duration_ms: 50 })}\n`,
@@ -2172,7 +2121,6 @@ describe("@pumice-sh/sdk PumiceClient", () => {
       },
     ]);
 
-    // 2. Real TCP HTTP stream early break via sb.runStream aborts server stream cleanly.
     srv.runStreamChunks = [
       `${JSON.stringify({ type: "stdout", data_b64: "MQ==" })}\n`,
       `${JSON.stringify({ type: "stdout", data_b64: "Mg==" })}\n`,
@@ -2190,7 +2138,6 @@ describe("@pumice-sh/sdk PumiceClient", () => {
     srv.runStreamChunks = null;
     srv.runStreamChunkDelayMs = 0;
 
-    // 3. Octal & malformed mode/total-bytes headers via custom fetch.
     const headerClient = new PumiceClient({
       baseUrl: srv.baseUrl,
       fetch: async () =>

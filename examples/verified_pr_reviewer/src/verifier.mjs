@@ -1,7 +1,3 @@
-/**
- * Isolated microVM PoC verifier with <1 ms in-place VM rollback and 412 cleanup fallback.
- */
-
 import { execFile } from "node:child_process";
 import { performance } from "node:perf_hooks";
 import { promisify } from "node:util";

@@ -17,12 +17,10 @@ mkdir -p "${OUT_DIR}"
     --grpc_python_out="${OUT_DIR}" \
     "${PROTO_ROOT}/pumice/v1/sandbox.proto"
 
-# Make generated packages importable under `pumice._proto.pumice.v1.*`.
 touch "${OUT_DIR}/__init__.py" \
       "${OUT_DIR}/pumice/__init__.py" \
       "${OUT_DIR}/pumice/v1/__init__.py"
 
-# Rewrite absolute proto import in generated *_pb2_grpc.py to relative package import.
 "${PYTHON_BIN}" - "${OUT_DIR}/pumice/v1/sandbox_pb2_grpc.py" <<'PY'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])

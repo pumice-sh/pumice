@@ -1,26 +1,3 @@
-/**
- * Coding-agent lifecycle, hot-reload, and rollout pool example using `@pumice-sh/sdk`
- * over `pumiced`'s opt-in loopback HTTP / OpenAPI 3.1 gateway.
- *
- * Demonstrates:
- * 1. Verifying `/v1/healthz` and `/openapi.json` on `pumiced --http-addr ... --http-auth-token ...`
- *    and inspecting daemon capabilities (`caps.host.host_arch`) with `PumiceClient`.
- * 2. Forking a `SandboxHandle` from a warm `C0` checkpoint (`/v1/checkpoints/{id}/fork`) with
- *    default-deny egress (`deny_connect: true`) and zero-trust secret placeholders.
- * 3. Guest file upload/download (`copyInBytes` / `copyOutBytes` via `PUT`/`GET /v1/sandboxes/{id}/files`)
- *    and streaming command execution (`runStream` via `POST /v1/sandboxes/{id}/run/stream`).
- * 4. Live network policy hot-reload (`updateNetwork`), secret vault hot-reload (`reloadSecrets`),
- *    and `<1 ms` in-place VMM rollback (`rollback`) without restarting the microVM.
- * 5. Parallel candidate execution across warm sibling sandboxes using `RolloutPool`.
- *
- * Prerequisites:
- *   pumiced --http-addr 127.0.0.1:8080 --http-auth-token dev-secret-token
- *
- * Usage:
- *   PUMICE_HTTP_AUTH_TOKEN=dev-secret-token \
- *     node examples/http_gateway_agent.ts --checkpoint <C0_ID> [--url http://127.0.0.1:8080]
- */
-
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -137,7 +114,6 @@ function decodeStreamChunk(event: Record<string, unknown>): string {
 }
 
 async function probeGatewayMetadata(client: PumiceClient): Promise<void> {
-  // `/v1/healthz` and `/openapi.json` are served directly by `pumiced --http-addr`.
   const health = await client.healthz();
   const spec = await client.openapi();
   const paths =
@@ -164,7 +140,6 @@ async function runSingleAgentLifecycle(client: PumiceClient, checkpointId: strin
       tempSecretDir,
     );
 
-    // POST /v1/checkpoints/{id}/fork -> returns a SandboxHandle backed by `/v1/sandboxes/{id}/*`.
     const sb: SandboxHandle = await client.forkSandbox(checkpointId, {
       name: "ts-http-agent",
       labels: { sdk: "typescript", track: "http-gateway" },
@@ -191,7 +166,6 @@ async function runSingleAgentLifecycle(client: PumiceClient, checkpointId: strin
         `Initial run exit=${exec1.exit_code} duration=${exec1.duration_ms}ms stdout=${exec1.stdout.trim()}`,
       );
 
-      // PUT /v1/sandboxes/{id}/files & GET /v1/sandboxes/{id}/files -> raw byte copy-in / copy-out.
       const configPayload = new TextEncoder().encode("agent-config-v1\n");
       await sb.copyInBytes(configPayload, "/tmp/agent-config.txt");
       const copiedOutBytes = await sb.copyOutBytes("/tmp/agent-config.txt");
@@ -203,7 +177,6 @@ async function runSingleAgentLifecycle(client: PumiceClient, checkpointId: strin
         `File transfer roundtrip /tmp/agent-config.txt (${copiedOutBytes.byteLength} bytes): ${copiedOutText}`,
       );
 
-      // POST /v1/sandboxes/{id}/run/stream -> incremental stdout/stderr/exit/error events.
       let streamStdout = "";
       let streamStderr = "";
       let streamExitCode: number | undefined;
@@ -247,7 +220,6 @@ async function runSingleAgentLifecycle(client: PumiceClient, checkpointId: strin
         `Streamed run exit=${streamExitCode ?? "unknown"} stdout=${streamStdout.trim()} stderr=${streamStderr.trim()}`,
       );
 
-      // PUT /v1/sandboxes/{id}/network -> hot-reload egress allowlist & CONNECT policy in place.
       const updatedNet = await sb.updateNetwork({
         enabled: true,
         allowed_hosts: ["api.openai.com:443", "api.anthropic.com:443"],
@@ -258,13 +230,11 @@ async function runSingleAgentLifecycle(client: PumiceClient, checkpointId: strin
         `Hot-reloaded network: allowed_hosts=[${(updatedNet.network?.allowed_hosts ?? []).join(", ")}], deny_connect=${updatedNet.network?.deny_connect}`,
       );
 
-      // POST /v1/sandboxes/{id}/reload-secrets -> hot-reload host-side secret bindings.
       const reloaded = await sb.reloadSecrets({
         secrets: [openaiSecret, anthropicSecret],
       });
       console.log(`Hot-reloaded secrets (${reloaded.reloaded_secret_names.join(", ")})`);
 
-      // POST /v1/sandboxes/{id}/rollback -> sub-millisecond in-place VMM rollback.
       const rb = await sb.rollback();
       console.log(
         `Rolled back sandbox ${sb.id}: epoch=${rb.epoch_id}, rollback_us=${rb.rollback_us}, dirty_pages=${rb.dirty_pages_discarded}`,
@@ -335,7 +305,6 @@ async function main(): Promise<void> {
       `Connected to pumiced ${caps.daemon_version} (arch=${caps.host.host_arch}, kvm=${caps.kvm_available})`,
     );
 
-    // List active sandboxes via GET /v1/sandboxes before launching new work.
     const existing = await client.listSandboxes();
     console.log(`Active sandboxes before run: ${existing.length}`);
 

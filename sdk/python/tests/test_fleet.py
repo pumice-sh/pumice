@@ -1,5 +1,3 @@
-"""Unit tests for sync and async `FleetClient` / `FleetLease` against an HTTP mock server."""
-
 from __future__ import annotations
 
 import base64

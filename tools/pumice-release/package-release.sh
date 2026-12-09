@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# Reproducible release packager and verifier for Pumice.
-# Builds (unless --skip-build) release binaries, static musl pumice-vmm and pumice-agent,
-# Python wheel/sdist (unless --skip-python), systemd user template, optional guest assets,
-# installer, docs, and deterministic SHA256SUMS into:
-#   <output-dir>/pumice-<version>-linux-<arch>.tar.gz
 
 set -euo pipefail
 
@@ -122,6 +117,7 @@ verify_static_elf() {
 import struct
 import sys
 
+PT_INTERP = 3
 path = sys.argv[1]
 with open(path, "rb") as f:
     hdr = f.read(64)
@@ -135,7 +131,7 @@ with open(path, "rb") as f:
     for i in range(e_phnum):
         f.seek(e_phoff + i * e_phentsize)
         p_type = struct.unpack("<I", f.read(4))[0]
-        if p_type == 3:  # PT_INTERP
+        if p_type == PT_INTERP:
             sys.exit(1)
 PY
 }
@@ -253,7 +249,6 @@ if [[ "${TARGET_BASE}" != /* ]]; then
     TARGET_BASE="${REPO_ROOT}/${TARGET_BASE}"
 fi
 
-# Validate required repository templates/files up front.
 INSTALLER_SRC="${SCRIPT_DIR}/install.sh"
 SYSTEMD_TEMPLATE_SRC="${SCRIPT_DIR}/systemd/pumiced.service.template"
 HUB_SYSTEMD_TEMPLATE_SRC="${SCRIPT_DIR}/systemd/pumice-hub.service.template"
@@ -276,7 +271,6 @@ if [[ -n "${ASSETS_DIR}" ]]; then
     fi
 fi
 
-# 1. Build release binaries unless --skip-build.
 if [[ "${SKIP_BUILD}" -eq 0 ]]; then
     require_cmd cargo
     log "Building static musl pumice-vmm and pumice-agent (${MUSL_TARGET})..."
@@ -301,7 +295,6 @@ else
     log "Skipping cargo build (--skip-build); locating existing release artifacts..."
 fi
 
-# 2. Locate and verify built binaries.
 VMM_BIN="$(find_musl_bin pumice-vmm 1)" || die "Could not locate static musl release ${MUSL_TARGET} pumice-vmm binary (run without --skip-build)"
 AGENT_BIN="$(find_musl_bin pumice-agent 1)" || die "Could not locate static musl release pumice-agent binary for ${TARGET_ARCH} (run without --skip-build)"
 PUMICED_BIN="$(find_release_bin pumiced)" || die "Could not locate release pumiced binary for ${TARGET_ARCH}"
@@ -316,7 +309,6 @@ log "Using pumice-hub  : ${HUB_BIN}"
 log "Using pumice-bench: ${BENCH_BIN}"
 log "Using pumice-agent: ${AGENT_BIN} (static ELF verified)"
 
-# 3. Stage release bundle.
 BUNDLE_NAME="pumice-${VERSION}-linux-${TARGET_ARCH}"
 STAGE_PARENT="$(mktemp -d /tmp/pumice-release-stage.XXXXXX)"
 BUNDLE_DIR="${STAGE_PARENT}/${BUNDLE_NAME}"
@@ -343,7 +335,6 @@ else
     TAR_MTIME="0"
 fi
 
-# 4. Build Python SDK wheel + sdist unless --skip-python.
 if [[ "${SKIP_PYTHON}" -eq 0 ]]; then
     require_cmd uv
     install -d -m 0755 "${BUNDLE_DIR}/python"
@@ -353,7 +344,6 @@ else
     log "Skipping Python SDK build (--skip-python)"
 fi
 
-# 5. Bundle optional offline guest assets.
 if [[ -n "${ASSETS_DIR}" ]]; then
     install -d -m 0755 "${BUNDLE_DIR}/assets"
     log "Bundling offline assets from ${ASSETS_DIR}..."
@@ -364,7 +354,6 @@ if [[ -n "${ASSETS_DIR}" ]]; then
     done
 fi
 
-# 6. Generate deterministic SHA256SUMS.
 log "Generating deterministic SHA256SUMS..."
 (
     cd "${BUNDLE_DIR}"
@@ -375,7 +364,6 @@ log "Generating deterministic SHA256SUMS..."
 )
 chmod 0644 "${BUNDLE_DIR}/SHA256SUMS"
 
-# 7. Package deterministic tarball.
 mkdir -p "${OUTPUT_DIR}"
 OUTPUT_DIR="$(cd "${OUTPUT_DIR}" && pwd)"
 TARBALL_PATH="${OUTPUT_DIR}/${BUNDLE_NAME}.tar.gz"
@@ -402,7 +390,6 @@ TMP_TAR=""
 log "Created ${TARBALL_PATH}"
 log "Created ${TARBALL_SHA_PATH}"
 
-# 8. Optional end-to-end verification (--verify).
 if [[ "${VERIFY}" -eq 1 ]]; then
     log "Running end-to-end release verification (--verify)..."
     VERIFY_DIR="$(mktemp -d /tmp/pumice-release-verify.XXXXXX)"
@@ -445,7 +432,6 @@ if [[ "${VERIFY}" -eq 1 ]]; then
         fi
     fi
 
-    # Verify packaged binaries.
     verify_static_elf "${EXTRACTED_BUNDLE}/bin/pumice-vmm" || die "Packaged pumice-vmm is not a static ELF"
     verify_static_elf "${EXTRACTED_BUNDLE}/bin/pumice-agent" || die "Packaged pumice-agent is not a static ELF"
     if [[ "${TARGET_ARCH}" == "${HOST_ARCH}" ]]; then
@@ -474,7 +460,6 @@ if [[ "${VERIFY}" -eq 1 ]]; then
         log "Cross-arch bundle (${TARGET_ARCH} on ${HOST_ARCH}): ELF checks passed; skipping native execution"
     fi
 
-    # Verify dry-run leaves target untouched, then run end-to-end install.
     "${EXTRACTED_BUNDLE}/install.sh" --prefix "${DRY_PREFIX}" --no-systemd --dry-run >/dev/null
     [[ ! -e "${DRY_PREFIX}" ]] || die "install.sh --dry-run created ${DRY_PREFIX}"
 

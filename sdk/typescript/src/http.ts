@@ -421,9 +421,7 @@ export class HttpTransport {
       }
       try {
         reader.releaseLock();
-      } catch {
-        // Ignore if reader lock is already released.
-      }
+      } catch {}
     }
   }
 }

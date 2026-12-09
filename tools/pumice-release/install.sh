@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Zero-root user-local installer for Pumice release bundles.
-# Verifies SHA256SUMS before installing binaries, optional offline assets,
-# Python wheel/sdist artifacts, and an optional systemd --user service unit.
 
 set -euo pipefail
 
@@ -204,7 +201,6 @@ DEFAULT_ASSETS_DEST="${PREFIX}/share/pumice/assets/default"
 SHARE_PYTHON_DIR="${PREFIX}/share/pumice/python"
 SHARE_DOC_DIR="${PREFIX}/share/doc/pumice"
 
-# 1. Verify bundle SHA256SUMS before touching target prefix.
 [[ -f "${BUNDLE_DIR}/SHA256SUMS" ]] || die "Missing SHA256SUMS in ${BUNDLE_DIR}; run install.sh from an extracted release tarball"
 log "Verifying SHA256SUMS in ${BUNDLE_DIR}..."
 (
@@ -212,14 +208,12 @@ log "Verifying SHA256SUMS in ${BUNDLE_DIR}..."
     sha256sum -c SHA256SUMS
 ) || die "SHA256SUMS verification failed; aborting installation"
 
-# 2. Validate required binaries exist in bundle.
 declare -A BIN_SOURCES=()
 for bin_name in "${BINARIES[@]}"; do
     src_path="$(resolve_bundle_bin "${bin_name}")" || die "Missing required binary '${bin_name}' in bundle ${BUNDLE_DIR}"
     BIN_SOURCES["${bin_name}"]="${src_path}"
 done
 
-# 3. Determine optional assets source and destination.
 ASSETS_SRC=""
 ASSETS_DEST="${DEFAULT_ASSETS_DEST}"
 
@@ -251,14 +245,12 @@ if [[ -n "${ASSETS_SRC}" ]]; then
     fi
 fi
 
-# 4. Install binaries (0755).
 log "Installing binaries to ${BIN_DIR}..."
 run_or_dry install -d -m 0755 "${BIN_DIR}"
 for bin_name in "${BINARIES[@]}"; do
     run_or_dry install -m 0755 "${BIN_SOURCES[${bin_name}]}" "${BIN_DIR}/${bin_name}"
 done
 
-# 5. Install optional assets (0644).
 ASSETS_INSTALLED=0
 if [[ -n "${ASSETS_SRC}" ]]; then
     if [[ "${ASSETS_SRC}" == "${ASSETS_DEST}" ]] || { [[ -d "${ASSETS_DEST}" ]] && [[ "${ASSETS_SRC}" -ef "${ASSETS_DEST}" ]]; }; then
@@ -278,7 +270,6 @@ else
     log "No offline assets bundled or specified; skipping asset installation"
 fi
 
-# 6. Install optional Python wheel / sdist artifacts if bundled.
 PYTHON_INSTALLED=0
 if [[ -d "${BUNDLE_DIR}/python" ]]; then
     shopt -s nullglob
@@ -294,7 +285,6 @@ if [[ -d "${BUNDLE_DIR}/python" ]]; then
     fi
 fi
 
-# 7. Install LICENSE and README.md into <prefix>/share/doc/pumice if present.
 if [[ -f "${BUNDLE_DIR}/LICENSE" || -f "${BUNDLE_DIR}/README.md" ]]; then
     run_or_dry install -d -m 0755 "${SHARE_DOC_DIR}"
     for doc_file in LICENSE README.md; do
@@ -304,7 +294,6 @@ if [[ -f "${BUNDLE_DIR}/LICENSE" || -f "${BUNDLE_DIR}/README.md" ]]; then
     done
 fi
 
-# 8. Install systemd template copies and optional systemd --user units.
 if [[ -f "${BUNDLE_DIR}/systemd/pumice-hub.service.template" ]]; then
     run_or_dry install -d -m 0755 "${PREFIX}/share/pumice/systemd"
     run_or_dry install -m 0644 "${BUNDLE_DIR}/systemd/pumice-hub.service.template" \

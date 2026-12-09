@@ -1,7 +1,4 @@
 #!/bin/sh
-# Zero-root bootstrap installer for Pumice.
-# Downloads release bundles from https://github.com/pumice-sh/pumice/releases,
-# verifies SHA256SUMS, and installs to a user-local prefix without root.
 
 set -eu
 

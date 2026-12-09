@@ -13,6 +13,7 @@ from typing import Any
 
 from pumice.errors import (
     InvalidArgumentError,
+    PreconditionError,
     PumiceError,
     PumiceTimeoutError,
     SandboxNotFoundError,
@@ -91,9 +92,6 @@ def parse_http_error(err: urllib.error.HTTPError) -> PumiceError:
     if status in (502, 503):
         return UnavailableError(f"{code}: {message}", cause=err)
     return PumiceError(f"{code}: {message}", cause=err)
-
-
-from pumice.errors import PreconditionError  # noqa: E402
 
 
 class JsonHttpTransport:

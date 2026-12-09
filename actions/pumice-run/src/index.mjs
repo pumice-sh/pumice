@@ -1,7 +1,3 @@
-/**
- * Main entrypoint for `actions/pumice-run`.
- */
-
 import { appendFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 

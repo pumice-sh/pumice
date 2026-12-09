@@ -1,7 +1,3 @@
-/**
- * Candidate bug hypothesis proposers (deterministic JSON file or OpenAI-compatible chat API).
- */
-
 import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { promisify } from "node:util";

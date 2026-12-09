@@ -1,7 +1,4 @@
 #!/bin/sh
-# Minimal Unit 0 smoke-test PID 1 for Pumice offline base assets.
-# Verifies RO virtio-pmem DAX mount, RAM-backed tmpfs + overlayfs writable layer,
-# basic CLI tools, and optional clean shutdown when pumice_smoke_poweroff=1 is set.
 
 set -eu
 
@@ -28,11 +25,9 @@ exec 0</dev/console 1>/dev/console 2>&1
 echo "PUMICE_SMOKE_START pid=$$"
 echo "PUMICE_SMOKE_KERNEL=$(uname -r)"
 
-# Verify /dev/pmem0 root mount options (expect ro + dax)
 PMEM_LINE="$(grep -E '^(/dev/root|/dev/pmem0) / ' /proc/mounts | head -n 1 || true)"
 echo "PUMICE_SMOKE_PMEM_MOUNT=${PMEM_LINE}"
 
-# Set up RAM-backed tmpfs + overlayfs writable layer mirroring pumice-agent boot
 mkdir -p /mnt/rw /mnt/merged
 mount -t tmpfs -o size=75% tmpfs /mnt/rw
 mkdir -p /mnt/rw/upper /mnt/rw/work
@@ -41,7 +36,6 @@ mount -t overlay overlay -o lowerdir=/,upperdir=/mnt/rw/upper,workdir=/mnt/rw/wo
 OVERLAY_LINE="$(grep ' /mnt/merged overlay ' /proc/mounts | head -n 1 || true)"
 echo "PUMICE_SMOKE_OVERLAY_MOUNT=${OVERLAY_LINE}"
 
-# Prove writable overlay works while lower RO rootfs stays read-only
 mkdir -p /mnt/merged/tmp
 echo "pumice-overlay-ok" > /mnt/merged/tmp/smoke-check
 CHECK_VAL="$(cat /mnt/merged/tmp/smoke-check)"
@@ -52,7 +46,6 @@ else
     exit 1
 fi
 
-# Verify lower rootfs rejects direct writes (must stay RO)
 if (echo "nope" > /pumice-ro-probe) 2>/dev/null; then
     echo "PUMICE_SMOKE_LOWER_RO=fail"
     exit 1
@@ -60,7 +53,6 @@ else
     echo "PUMICE_SMOKE_LOWER_RO=ok"
 fi
 
-# Report installed base tools
 TOOLS_FOUND=""
 for t in sh ls diff patch tar gzip git; do
     if command -v "$t" >/dev/null 2>&1; then
@@ -69,7 +61,6 @@ for t in sh ls diff patch tar gzip git; do
 done
 echo "PUMICE_SMOKE_TOOLS=${TOOLS_FOUND# }"
 
-# Report virtio-console ports if attached
 VPORTS="$(ls /dev/vport* 2>/dev/null | tr '\n' ' ' || true)"
 echo "PUMICE_SMOKE_VPORTS=${VPORTS:-none}"
 

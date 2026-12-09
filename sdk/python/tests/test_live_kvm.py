@@ -1,8 +1,3 @@
-"""Live `/dev/kvm` end-to-end test for Python SDK `pumice` against a running `pumiced` daemon.
-
-Skipped unless `PUMICE_LIVE_SOCKET` and `PUMICE_LIVE_CHECKPOINT` are set.
-"""
-
 from __future__ import annotations
 
 import os
@@ -42,7 +37,6 @@ def test_live_kvm_sync_oci_metadata_copy_and_rollout_pool(tmp_path: Path) -> Non
         assert caps.kvm_available is True
 
         with client.fork(LIVE_CHECKPOINT, name="py-sync-check") as sb:
-            # Verify baked OCI WORKDIR, ENV, and PATH from the imported image.
             if EXPECTED_WORKDIR:
                 pwd = sb.run(["/bin/pwd"])
                 assert pwd.ok, pwd.stderr
@@ -56,8 +50,6 @@ def test_live_kvm_sync_oci_metadata_copy_and_rollout_pool(tmp_path: Path) -> Non
                 assert tool_res.ok, tool_res.stderr
                 assert "oci-tool-ok" in tool_res.stdout
 
-            # Copy bytes in & out, plus full directory tar.gz roundtrip, mutate guest FS,
-            # rollback in place, and verify invariance!
             sb.copy_in_bytes(b"hello-from-pumice-py\n", "/tmp/sdk-test.txt")
             assert sb.copy_out_bytes("/tmp/sdk-test.txt") == b"hello-from-pumice-py\n"
 
@@ -86,7 +78,6 @@ def test_live_kvm_sync_oci_metadata_copy_and_rollout_pool(tmp_path: Path) -> Non
             assert check.ok, check.stderr
             assert check.stdout.strip() == "clean"
 
-        # Sync RolloutPool: 2 siblings running 6 tasks with rollback between tasks.
         with client.rollout_pool(LIVE_CHECKPOINT, size=2) as pool:
             def eval_task(sb: Sandbox, task_id: int) -> tuple[int, str]:
                 marker = "/tmp/task-marker"
@@ -125,11 +116,9 @@ async def test_live_kvm_async_rollout_pool() -> None:
 
 
 def test_live_kvm_multilevel_checkpoint_tree_c0_c1_c2() -> None:
-    """Verify live KVM C0 -> C1 -> C2 tree checkpoints, rollback invariance, and safe GC."""
     from pumice import PreconditionError
 
     with PumiceClient(LIVE_SOCKET) as client:
-        # C0 -> sb1 (mutate step1) -> C1 -> sb2 (mutate step2) -> C2 -> sb3 (mutate step3)
         with client.fork(LIVE_CHECKPOINT, name="tree-sb1") as sb1:
             r1 = sb1.run(["/bin/sh", "-c", "echo layer1 > /tmp/layer1.txt && cat /tmp/layer1.txt"])
             assert r1.ok and r1.stdout.strip() == "layer1"
@@ -137,7 +126,6 @@ def test_live_kvm_multilevel_checkpoint_tree_c0_c1_c2() -> None:
             assert c1.parent_checkpoint_id == LIVE_CHECKPOINT
             assert c1.depth >= 1
 
-            # Mutate sb1 again and verify rolling sb1 back to C0 reverts BOTH layer1 and post-C1!
             r1b = sb1.run(["/bin/sh", "-c", "echo post-c1 > /tmp/post_c1.txt"])
             assert r1b.ok
             sb1.rollback()
@@ -163,13 +151,11 @@ def test_live_kvm_multilevel_checkpoint_tree_c0_c1_c2() -> None:
             assert c2.parent_checkpoint_id == c1.id
             assert c2.depth == c1.depth + 1
 
-            # Verify parent C1 cannot be removed while C2 + sb2 depend on it.
             with pytest.raises(PreconditionError):
                 client.remove_checkpoint(c1.id)
             with pytest.raises(PreconditionError):
                 client.remove_checkpoint(c1.id, recursive=True)
 
-            # Verify rolling sb2 back to C1 keeps layer1 and removes layer2!
             sb2.rollback()
             check_sb2 = sb2.run(
                 [
@@ -190,7 +176,6 @@ def test_live_kvm_multilevel_checkpoint_tree_c0_c1_c2() -> None:
             )
             assert r3.ok and r3.stdout.splitlines() == ["layer1", "layer2"]
 
-            # Inspect tree structure and descendant_ref_count while sb3 is live on C2.
             subtree = client.checkpoint_tree(ancestor_checkpoint_id=c1.id)
             assert len(subtree) == 1
             assert subtree[0].id == c1.id
@@ -200,7 +185,6 @@ def test_live_kvm_multilevel_checkpoint_tree_c0_c1_c2() -> None:
             assert subtree[0].children[0].id == c2.id
             assert subtree[0].children[0].checkpoint.ref_count == 1
 
-            # Rolling sb3 back to C2 preserves layer1 + layer2 and discards layer3!
             sb3.rollback()
             check_sb3 = sb3.run(
                 [
@@ -216,7 +200,6 @@ def test_live_kvm_multilevel_checkpoint_tree_c0_c1_c2() -> None:
                 "c2-clean",
             ]
 
-        # After all sandboxes exit, non-recursive rm on C1 fails, recursive rm cleans [C2, C1].
         with pytest.raises(PreconditionError):
             client.remove_checkpoint(c1.id)
         removed = client.remove_checkpoint(c1.id, recursive=True)
@@ -224,7 +207,6 @@ def test_live_kvm_multilevel_checkpoint_tree_c0_c1_c2() -> None:
 
 
 def test_live_kvm_path_b_network_secrets_and_workspace(tmp_path: Path) -> None:
-    """Verify Path B network/secret placeholder isolation and CAS workspace sync on live KVM."""
     import uuid
 
     host_secret = "sk-live-zero-trust-never-in-guest"
@@ -278,7 +260,6 @@ def test_live_kvm_path_b_network_secrets_and_workspace(tmp_path: Path) -> None:
                 pull = sb.workspace_pull(agent_branch, guest_path="/workspace", message="guest-out")
                 assert pull.file_count == 2
 
-                # Verify incremental push from base branch restores clean workspace state.
                 push = sb.workspace_push(base_branch, guest_path="/workspace")
                 assert push.branch == base_branch
 
@@ -303,7 +284,6 @@ def test_live_kvm_path_b_network_secrets_and_workspace(tmp_path: Path) -> None:
 
 
 def test_live_kvm_persistent_disk_lifecycle() -> None:
-    """Verify persistent CoW disk attach -> write -> persist across replacement -> rollback."""
     import uuid
 
     import grpc
@@ -334,7 +314,6 @@ def test_live_kvm_persistent_disk_lifecycle() -> None:
             snap = client.snapshot_disk(disk_id, "snap-v1")
             assert snap.snapshot_id == "snap-v1"
 
-            # Attach to a brand-new sandbox and verify state persisted across replacement.
             with client.create(name=f"disk-sb2-{suffix}", disk=disk_cfg) as sb2:
                 r = sb2.run(
                     [
@@ -348,7 +327,6 @@ def test_live_kvm_persistent_disk_lifecycle() -> None:
                 assert r.ok, r.stderr
                 assert r.stdout.strip() == "v1-persistent"
 
-            # Roll disk back to snap-v1 and verify dirty mutations are reverted.
             client.rollback_disk(disk_id, "snap-v1")
             with client.create(name=f"disk-sb3-{suffix}", disk=disk_cfg) as sb3:
                 check = sb3.run(
@@ -369,7 +347,6 @@ def test_live_kvm_persistent_disk_lifecycle() -> None:
 
 
 def test_live_kvm_interactive_pty_and_resize() -> None:
-    """Verify live KVM interactive PTY streaming and TIOCSWINSZ resize (`stty size`)."""
     with PumiceClient(LIVE_SOCKET) as client:
         caps = client.capabilities()
         if not caps.capabilities.interactive_pty:
@@ -398,7 +375,6 @@ def test_live_kvm_interactive_pty_and_resize() -> None:
 
 
 def test_live_kvm_named_persistent_pty_session() -> None:
-    """Verify live KVM named persistent PTY detach, list, scrollback replay, reattach, and close."""
     import time
 
     import grpc
@@ -416,7 +392,6 @@ def test_live_kvm_named_persistent_pty_session() -> None:
             assert caps.capabilities.interactive_pty is True
             assert initial_sessions == []
 
-            # 1. Open named persistent PTY session, mutate shell env, and detach without killing.
             with sb.open_pty(
                 ["/bin/sh"],
                 cols=80,
@@ -433,7 +408,6 @@ def test_live_kvm_named_persistent_pty_session() -> None:
                         if "\nPY_BEFORE_DETACH" in text or "\rPY_BEFORE_DETACH" in text:
                             break
 
-            # 2. Verify ListPtySessions shows the detached alive session with buffered scrollback.
             detached = None
             deadline = time.monotonic() + 2.0
             while time.monotonic() < deadline:
@@ -453,7 +427,6 @@ def test_live_kvm_named_persistent_pty_session() -> None:
             assert detached.buffered_bytes > 0
             assert detached.exit_code is None
 
-            # 3. Reattach, verify scrollback replay & persisted shell state, then exit 0.
             with sb.attach_pty("py-dev") as attached_pty:
                 replayed = bytearray()
                 checked_env = False
@@ -473,13 +446,11 @@ def test_live_kvm_named_persistent_pty_session() -> None:
                 assert "PY_BEFORE_DETACH" in full_output
                 assert "ok77" in full_output
 
-            # 4. Clean up via close_pty_session and confirm empty session list.
             assert sb.close_pty_session("py-dev") is True
             assert sb.list_pty_sessions() == []
 
 
 def test_live_kvm_update_network_and_reload_secrets_with_active_pty(tmp_path: Path) -> None:
-    """Verify live KVM runtime network policy & secret hot-reload without dropping active PTY."""
     import grpc
 
     secret_file = tmp_path / "live_hot_secret.txt"
@@ -548,7 +519,6 @@ def test_live_kvm_update_network_and_reload_secrets_with_active_pty(tmp_path: Pa
                 assert rel.reloaded_secret_names == ("HOT_API_KEY",)
                 assert sb.secret_placeholders["HOT_API_KEY"] == orig_ph
 
-                # Confirm the same PTY session is still alive and kept its shell state.
                 pty.write('echo "$LIVE_PTY_MARKER:$HOT_API_KEY"; exit 0\n')
                 res = pty.read_until_exit()
                 assert res.ok, res.stderr

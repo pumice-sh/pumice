@@ -107,15 +107,11 @@ export class PumiceClient implements AsyncDisposable {
     this.timeoutMs = this.http.timeoutMs;
   }
 
-  close(): void {
-    // Stateless HTTP client over fetch; kept for symmetry and resource-management parity.
-  }
+  close(): void {}
 
   async [Symbol.asyncDispose](): Promise<void> {
     this.close();
   }
-
-  // --- Health, OpenAPI, Capabilities ---
 
   async healthz(options?: RequestOptions): Promise<HealthzResponse> {
     return await this.http.requestJson<HealthzResponse>("GET", "/v1/healthz", {
@@ -134,8 +130,6 @@ export class PumiceClient implements AsyncDisposable {
       requestOptions: options,
     });
   }
-
-  // --- Sandboxes ---
 
   async createSandbox(
     request: CreateSandboxRequest = {},
@@ -317,8 +311,6 @@ export class PumiceClient implements AsyncDisposable {
     return await checkpoints.closePtySessionOp(this.http, sandboxId, sessionId, options);
   }
 
-  // --- Checkpoints ---
-
   async listCheckpoints(
     options?: ListCheckpointsOptions & RequestOptions,
   ): Promise<CheckpointInfo[]> {
@@ -358,8 +350,6 @@ export class PumiceClient implements AsyncDisposable {
     return await checkpoints.removeCheckpointOp(this.http, checkpointId, options);
   }
 
-  // --- Persistent Disks ---
-
   async listDisks(options?: RequestOptions): Promise<DiskInfo[]> {
     return await resources.listDisks(this.http, options);
   }
@@ -394,8 +384,6 @@ export class PumiceClient implements AsyncDisposable {
     return await resources.rollbackDisk(this.http, diskId, snapshotId, options);
   }
 
-  // --- Caches ---
-
   async listCaches(options?: RequestOptions): Promise<CacheBaseInfo[]> {
     return await resources.listCaches(this.http, options);
   }
@@ -409,8 +397,6 @@ export class PumiceClient implements AsyncDisposable {
   async deleteCache(cacheKey: string, options?: RequestOptions): Promise<DeleteCacheBaseResult> {
     return await resources.deleteCache(this.http, cacheKey, options);
   }
-
-  // --- Workspaces ---
 
   async listWorkspaceBranches(options?: RequestOptions): Promise<WorkspaceBranchInfo[]> {
     return await resources.listWorkspaceBranches(this.http, options);

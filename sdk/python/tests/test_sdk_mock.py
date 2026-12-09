@@ -1,5 +1,3 @@
-"""End-to-end UDS gRPC tests for the `pumice` Python SDK (sync & async)."""
-
 from __future__ import annotations
 
 import io
@@ -103,8 +101,6 @@ class _MockPtySession:
 
 
 class MockSandboxServicer(pb_grpc.SandboxServiceServicer):
-    """Thread-safe stateful in-memory `SandboxService` for UDS gRPC testing."""
-
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._next_sb = 0
@@ -1435,7 +1431,6 @@ def test_sync_client_full_lifecycle_and_copy(
     mock_uds_server: MockServer, tmp_path: Path
 ) -> None:
     sock_path, servicer = mock_uds_server
-    # Create a fake imported image directory to verify `image=` resolution.
     images_dir = tmp_path / "images"
     img_dir = images_dir / "py312"
     img_dir.mkdir(parents=True)
@@ -1450,7 +1445,6 @@ def test_sync_client_full_lifecycle_and_copy(
             assert servicer.last_assets_dir == str(img_dir)
             assert base.boot_us == 12_345
 
-            # Cold sandbox rollback should map to PreconditionError.
             with pytest.raises(PreconditionError):
                 base.rollback()
 
@@ -1470,11 +1464,9 @@ def test_sync_client_full_lifecycle_and_copy(
                 assert fail_res.stderr == "boom\n"
                 assert fail_res.status == CommandExitStatus.EXITED
 
-                # Copy bytes in & out.
                 sb.copy_in_bytes(b"patch-data-123", "/testbed/patch.diff", mode=0o640)
                 assert sb.copy_out_bytes("/testbed/patch.diff") == b"patch-data-123"
 
-                # Copy directory in & out via tar.gz roundtrip.
                 src_dir = tmp_path / "upload_dir"
                 (src_dir / "sub").mkdir(parents=True)
                 (src_dir / "sub" / "a.txt").write_text("alpha", encoding="utf-8")
@@ -1484,7 +1476,6 @@ def test_sync_client_full_lifecycle_and_copy(
                 sb.copy_out("/testbed/pkg", dst_dir)
                 assert (dst_dir / "sub" / "a.txt").read_text(encoding="utf-8") == "alpha"
 
-                # In-place rollback discards guest files and increments epoch.
                 rb = sb.rollback()
                 assert rb.epoch_id == 1
                 assert rb.rollback_us == 650
@@ -1517,14 +1508,11 @@ def test_sync_rollout_pool_and_partial_fork_cleanup(mock_uds_server: MockServer)
 
             results = pool.map(run_task, range(9), rollback_between=True)
             assert [r[0] for r in results] == list(range(9))
-            # Every task ran on a clean sandbox (rolled back after previous task).
             assert all("files=1;" in r[1] for r in results)
             assert sum(servicer.rollback_calls.values()) == 9
 
-        # Pool exit tore down all siblings cleanly.
         assert client.list() == []
 
-        # Partial fork failure tears down siblings already created in that batch.
         servicer.fork_count = 0
         servicer.fail_fork_after = 2
         with pytest.raises(PreconditionError):
@@ -1640,9 +1628,8 @@ def test_rollout_pool_fault_handling_no_deadlock_and_closed_guard() -> None:
             self.created.extend(sbs)
             return sbs
 
-    # 1. All siblings failing rollback must fail fast without deadlocking and clean up broken VMs.
     fake = FakeClient()
-    pool = RolloutPool(fake, "cp-1", size=2)  # type: ignore[arg-type]
+    pool = RolloutPool(cast(PumiceClient, fake), "cp-1", size=2)
     pool.start()
 
     def _slow_task(sb: Sandbox, x: int) -> int:
@@ -1654,9 +1641,8 @@ def test_rollout_pool_fault_handling_no_deadlock_and_closed_guard() -> None:
     assert pool.sandboxes == []
     assert all(sb.removed for sb in fake.created)
 
-    # 2. If both `fn` and `rollback` raise, `fn`'s original exception must not be masked.
     fake2 = FakeClient()
-    pool2 = RolloutPool(fake2, "cp-1", size=1)  # type: ignore[arg-type]
+    pool2 = RolloutPool(cast(PumiceClient, fake2), "cp-1", size=1)
     pool2.start()
 
     def failing_fn(sb: Sandbox, item: int) -> None:
@@ -1666,7 +1652,6 @@ def test_rollout_pool_fault_handling_no_deadlock_and_closed_guard() -> None:
         pool2.map(failing_fn, [1, 2], rollback_between=True)
     assert all(sb.removed for sb in fake2.created)
 
-    # 3. Closed pool rejects `start()` and `map()` instead of leaking new sandboxes.
     pool2.close()
     with pytest.raises(RuntimeError, match="closed"):
         pool2.start()
@@ -1701,7 +1686,7 @@ async def test_async_rollout_pool_fault_handling_no_leaked_tasks() -> None:
             return sbs
 
     fake = FakeAsyncClient()
-    pool = AsyncRolloutPool(fake, "cp-1", size=2)  # type: ignore[arg-type]
+    pool = AsyncRolloutPool(cast(AsyncPumiceClient, fake), "cp-1", size=2)
     await pool.start()
     with pytest.raises(RuntimeError, match="async vmm crashed"):
         await pool.map(
@@ -1709,19 +1694,19 @@ async def test_async_rollout_pool_fault_handling_no_leaked_tasks() -> None:
             [1, 2, 3, 4],
             rollback_between=True,
         )
-    # Zero background tasks leaked awaiting an empty queue.
     pending = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
     assert pending == []
     assert pool.sandboxes == []
     assert all(sb.removed for sb in fake.created)
 
-    # Closed async pool rejects reuse.
     await pool.close()
     with pytest.raises(RuntimeError, match="closed"):
         await pool.map(lambda sb, x: asyncio.sleep(0), [1])
 
 
-def test_sandbox_remove_retries_after_failed_remove(mock_uds_server: MockServer) -> None:
+def test_sandbox_remove_retries_after_failed_remove(
+    mock_uds_server: MockServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
     sock_path, _servicer = mock_uds_server
     with PumiceClient(sock_path) as client:
         sb = client.create(name="retry-rm")
@@ -1734,10 +1719,9 @@ def test_sandbox_remove_retries_after_failed_remove(mock_uds_server: MockServer)
                 raise PreconditionError("busy")
             orig_remove(sandbox_id, force=True)
 
-        client.remove = flaky_remove  # type: ignore[method-assign]
+        monkeypatch.setattr(client, "remove", flaky_remove)
         with pytest.raises(PreconditionError):
             sb.remove(force=False)
-        # Subsequent forced remove (e.g. context manager exit) must still execute!
         sb.remove(force=True)
         assert calls == [False, True]
         assert client.list() == []
@@ -1746,7 +1730,6 @@ def test_sandbox_remove_retries_after_failed_remove(mock_uds_server: MockServer)
 def test_archive_nested_hardlink_and_symlink_dir_packing(tmp_path: Path) -> None:
     from pumice.archive import pack_local_path
 
-    # 1. Nested hardlink (`sub/b.txt` -> `sub/a.txt` relative to archive root) + self-hardlink.
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tf:
         ti = tarfile.TarInfo("sub/a.txt")
@@ -1776,8 +1759,6 @@ def test_archive_nested_hardlink_and_symlink_dir_packing(tmp_path: Path) -> None
     assert (out_dir / "sub/b.txt").read_bytes() == b"hardlink-body"
     assert (out_dir / "sub/a.txt").stat().st_ino == (out_dir / "sub/b.txt").stat().st_ino
 
-    # 2. Packing a top-level symlink to a file follows it;
-    # packing a dir preserves symlinked subdirs.
     real_file = tmp_path / "real.txt"
     real_file.write_bytes(b"followed")
     top_link = tmp_path / "link.txt"
@@ -1824,7 +1805,6 @@ def test_sync_multilevel_checkpoint_tree_and_recursive_gc(
                     assert c2.parent_checkpoint_id == c1.id
                     assert c2.depth == 2
 
-                    # Live sandbox forked from C2 blocks recursive GC on C0 and C1.
                     with client.fork(c2.id, name="f3"):
                         roots = client.checkpoint_tree()
                         assert len(roots) == 1
@@ -1838,18 +1818,15 @@ def test_sync_multilevel_checkpoint_tree_and_recursive_gc(
                         with pytest.raises(PreconditionError):
                             client.remove_checkpoint(c0.id, recursive=True)
 
-            # Direct-parent and ancestor-subtree filters.
             assert [cp.id for cp in client.list_checkpoints(parent_checkpoint_id=c0.id)] == [c1.id]
             assert [cp.id for cp in client.list_checkpoints(ancestor_checkpoint_id=c1.id)] == [
                 c1.id,
                 c2.id,
             ]
 
-            # Non-recursive removal of parent C0 must fail while children exist.
             with pytest.raises(PreconditionError):
                 client.remove_checkpoint(c0.id)
 
-            # Recursive removal removes leaves first: [c2, c1, c0].
             removed = client.remove_checkpoint(c0.id, recursive=True)
             assert removed == [c2.id, c1.id, c0.id]
             assert client.list_checkpoints() == []
@@ -2224,7 +2201,6 @@ def test_wave3_tls_mitm_network_config_serialization(mock_uds_server: MockServer
         caps = client.capabilities()
         assert caps.capabilities.interactive_pty is True
 
-        # Mode 1: ALL_ALLOWLISTED upstream TLS.
         mode1_net = NetworkConfig(
             enabled=True,
             allowed_hosts=["api.openai.com:443"],
@@ -2253,7 +2229,6 @@ def test_wave3_tls_mitm_network_config_serialization(mock_uds_server: MockServer
 
             c0 = sb1.checkpoint(name="c0-tls")
 
-            # Mode 2: MATCHED_HOSTS + opt-in MITM inspection with CA path.
             mode2_net = NetworkConfig(
                 enabled=True,
                 allowed_hosts=["api.github.com:443"],
@@ -2289,7 +2264,6 @@ def test_wave3_tls_mitm_network_config_serialization(mock_uds_server: MockServer
                 assert sb2.network.mitm_ca_guest_path == "/etc/ssl/certs/pumice-ca.pem"
                 assert sb2.network.mitm_hosts == ("api.github.com",)
 
-    # Validation edge cases for Wave 3 config types.
     with pytest.raises(ValueError, match="upstream_tls_hosts"):
         NetworkConfig(upstream_tls_hosts="api.openai.com")
     with pytest.raises(ValueError, match="empty entries"):
@@ -2393,9 +2367,9 @@ def test_wave3_tls_mitm_network_config_serialization(mock_uds_server: MockServer
     assert unspec_info.attached is False
     assert unspec_info.exit_code is None
     with pytest.raises(ValueError):
-        NetworkConfig(upstream_tls_mode=999)  # type: ignore[arg-type]
+        NetworkConfig(upstream_tls_mode=cast(Any, 999))
     with pytest.raises(ValueError, match="ProxyUpstreamTlsMode"):
-        NetworkConfig(upstream_tls_mode=True)  # type: ignore[arg-type]
+        NetworkConfig(upstream_tls_mode=cast(Any, True))
 
 
 def test_sync_persistent_disk_lifecycle_and_attachment(mock_uds_server: MockServer) -> None:
@@ -2421,7 +2395,6 @@ def test_sync_persistent_disk_lifecycle_and_attachment(mock_uds_server: MockServ
         assert snap.snapshot_id == "clean-deps"
         assert snap.clone_method == DiskCloneMethod.REFLINK
 
-        # Attach disk to a created sandbox and verify .disk metadata + attach guards.
         disk_cfg = PersistentDiskConfig(disk_id="ws-disk-1", mount_path="/mnt/persist")
         with client.create(name="disk-sb", disk=disk_cfg) as sb:
             assert sb.disk is not None
@@ -2437,7 +2410,6 @@ def test_sync_persistent_disk_lifecycle_and_attachment(mock_uds_server: MockServ
 
             c0 = sb.checkpoint(name="c0-disk")
 
-        # Detached on sandbox removal; fork can attach it cleanly too.
         assert client.get_disk("ws-disk-1").attached_sandbox_id == ""
         with client.fork(
             c0.id,
@@ -2561,7 +2533,6 @@ def test_sync_interactive_pty_streaming_resize_and_guards(mock_uds_server: MockS
             with pytest.raises(PumiceError, match="closed"):
                 pty.write("after-close")
 
-            # Verify stderr aggregation and missing CommandExit guard.
             with sb.open_pty(["/bin/sh"], env={"MOCK_PTY_STDERR": "1"}) as pty_err:
                 pty_err.send_eof()
                 res_err = pty_err.read_until_exit()
@@ -2571,7 +2542,6 @@ def test_sync_interactive_pty_streaming_resize_and_guards(mock_uds_server: MockS
                 with pytest.raises(PumiceError, match="without a terminal CommandExit"):
                     pty_no_exit.read_until_exit()
 
-            # Test streaming `events()` and early context manager exit cleanup.
             with sb.open_pty(["/bin/sh"]) as pty2:
                 ev_iter = pty2.events()
                 first_ev = next(ev_iter)
@@ -2645,7 +2615,6 @@ async def test_async_interactive_pty_streaming_resize_and_no_leaked_tasks(
             assert servicer.interactive_resizes == [(120, 40)]
             assert servicer.interactive_eof is True
 
-            # Verify `read_until_exit()` helper and clean early exit without leaked tasks.
             async with sb.open_pty(["/bin/cat"]) as pty2:
                 await pty2.write(b"abc")
                 await pty2.send_eof()
@@ -2657,7 +2626,6 @@ async def test_async_interactive_pty_streaming_resize_and_no_leaked_tasks(
                 first = await anext(ev_gen)
                 assert first.stdout is not None and b"pty:80x24" in first.stdout
 
-            # Interleaved streaming: write & resize while consuming events(), then send_eof().
             async with sb.open_pty(["/bin/sh"]) as pty4:
                 await pty4.write("step1\n")
                 out_chunks: list[bytes] = []
@@ -2684,7 +2652,6 @@ async def test_async_interactive_pty_streaming_resize_and_no_leaked_tasks(
                 with pytest.raises(PumiceError, match="without a terminal CommandExit"):
                     await pty_no_exit.read_until_exit()
 
-            # Closing an unstarted AsyncPtySession must not deadlock events() / read_until_exit().
             unstarted_pty = sb.open_pty(["/bin/sh"])
             await unstarted_pty.close()
             with pytest.raises(PumiceError, match="closed"):
@@ -2724,7 +2691,6 @@ def test_sync_named_persistent_pty_session_lifecycle(mock_uds_server: MockServer
             with pytest.raises(ValueError, match="non-empty session_id"):
                 sb.open_pty(["/bin/sh"], detach_on_disconnect=True)
 
-            # 1. Create named persistent PTY session and detach without killing.
             with sb.open_pty(
                 ["/bin/sh"],
                 cols=90,
@@ -2744,7 +2710,6 @@ def test_sync_named_persistent_pty_session_lifecycle(mock_uds_server: MockServer
             assert servicer.last_interactive_start.pty.session_id == "py-dev"
             assert servicer.last_interactive_start.pty.detach_on_disconnect is True
 
-            # Wait briefly for server handler to record Detached state on stream cancel.
             detached = None
             deadline = time.monotonic() + 1.0
             while time.monotonic() < deadline:
@@ -2764,7 +2729,6 @@ def test_sync_named_persistent_pty_session_lifecycle(mock_uds_server: MockServer
             assert detached.created_at_unix_ms > 0
             assert client.list_pty_sessions(sb.id) == [detached]
 
-            # 2. Bounded replay_bytes reattach with single-axis resize (cols=120, rows=0).
             tail_expect = b"echo:PERSIST_MARKER_123\n"
             with sb.attach_pty(
                 "py-dev",
@@ -2784,7 +2748,6 @@ def test_sync_named_persistent_pty_session_lifecycle(mock_uds_server: MockServer
             assert sb.list_pty_sessions()[0].cols == 120
             assert sb.list_pty_sessions()[0].rows == 30
 
-            # 3. Full replay reattach, exit 0, and close_pty_session cleanup.
             with sb.attach_pty("py-dev") as pty2:
                 pty2.write("exit 0\n")
                 res = pty2.read_until_exit()
@@ -2798,7 +2761,6 @@ def test_sync_named_persistent_pty_session_lifecycle(mock_uds_server: MockServer
             assert exited_list[0].attached is False
             assert exited_list[0].exit_code == 0
 
-            # Reattaching to an already-exited session replays scrollback and delivers CommandExit.
             with sb.attach_pty("py-dev") as pty_exited:
                 exited_res = pty_exited.read_until_exit()
                 assert exited_res.ok
@@ -2808,7 +2770,6 @@ def test_sync_named_persistent_pty_session_lifecycle(mock_uds_server: MockServer
             assert sb.close_pty_session("py-dev") is True
             assert sb.list_pty_sessions() == []
 
-            # Half-closing request stream before cancel must NOT terminate a detachable session.
             pty_half = sb.open_pty(
                 ["/bin/sh"],
                 session_id="half-close-persist",
@@ -2839,7 +2800,6 @@ def test_sync_named_persistent_pty_session_lifecycle(mock_uds_server: MockServer
                 with sb.attach_pty("py-missing") as missing_attach:
                     missing_attach.read_until_exit()
 
-            # 4. Verify detach_on_disconnect=False cleans up on client disconnect.
             with sb.open_pty(
                 ["/bin/sh"],
                 session_id="ephemeral-named",
@@ -2857,7 +2817,6 @@ def test_sync_named_persistent_pty_session_lifecycle(mock_uds_server: MockServer
                 time.sleep(0.01)
             assert cleaned is True
 
-            # Verify client-level close_pty_session works directly too.
             with client.open_pty(
                 sb.id,
                 ["/bin/sh"],
@@ -3016,7 +2975,6 @@ def test_sync_update_sandbox_network_and_reload_secrets_preserve_pty(
             orig_proxy = sb.network.proxy_url if sb.network else ""
             orig_ph = sb.secret_placeholders["OPENAI_API_KEY"]
 
-            # Keep an active named PTY open across both hot-reload calls.
             with sb.open_pty(
                 ["/bin/sh"],
                 session_id="hot-pty",
@@ -3025,7 +2983,6 @@ def test_sync_update_sandbox_network_and_reload_secrets_preserve_pty(
                 first_ev = next(pty.events())
                 assert first_ev.stdout is not None
 
-                # 1. Hot-update allowlist while preserving existing placeholder and proxy URL.
                 updated = sb.update_sandbox_network(
                     NetworkConfig(
                         enabled=True,
@@ -3047,7 +3004,6 @@ def test_sync_update_sandbox_network_and_reload_secrets_preserve_pty(
                 )
                 assert sb.secret_placeholders["OPENAI_API_KEY"] == orig_ph
 
-                # 2. Reload secrets in place preserving placeholder.
                 secret_v1.write_text("sk-host-v2", encoding="utf-8")
                 rel = sb.reload_secrets()
                 assert isinstance(rel, ReloadSecretsResult)
@@ -3055,7 +3011,6 @@ def test_sync_update_sandbox_network_and_reload_secrets_preserve_pty(
                 assert rel.network is not None
                 assert rel.network.secret_placeholders["OPENAI_API_KEY"] == orig_ph
 
-                # 3. Replace secrets via reload_secrets(secrets=[...]).
                 secret_extra = tmp_path / "anthropic.txt"
                 secret_extra.write_text("sk-ant-1", encoding="utf-8")
                 rel2 = sb.reload_secrets(
@@ -3071,20 +3026,17 @@ def test_sync_update_sandbox_network_and_reload_secrets_preserve_pty(
                 assert "ANTHROPIC_API_KEY" in sb.secret_placeholders
                 assert "OPENAI_API_KEY" not in sb.secret_placeholders
 
-                # Invalid network update maps to InvalidArgumentError.
                 with pytest.raises(InvalidArgumentError):
                     sb.update_sandbox_network(
                         NetworkConfig(enabled=True, allowed_hosts=["*"])
                     )
 
-                # Active PTY still works uninterrupted!
                 pty.write("STILL_ALIVE\n")
                 pty.write("exit 0\n")
                 res = pty.read_until_exit()
                 assert res.ok
                 assert "echo:STILL_ALIVE\n" in res.stdout
 
-            # Disable networking and confirm reload_secrets fails with PreconditionError.
             disabled = sb.update_sandbox_network(NetworkConfig(enabled=False))
             assert disabled.network is None
             assert sb.secret_placeholders == {}

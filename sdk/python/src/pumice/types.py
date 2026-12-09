@@ -652,8 +652,6 @@ def build_checkpoint_tree(checkpoints: Sequence[CheckpointInfo]) -> list[Checkpo
 
     forest = [_build(root) for root in roots if root.id not in visited]
 
-    # Fallback pass so disconnected parent cycles (e.g., corrupted A -> B -> A metadata)
-    # are preserved deterministically rather than silently dropped.
     remaining = sorted(
         (cp for cp in checkpoints if cp.id not in visited),
         key=_sort_key,

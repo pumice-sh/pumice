@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Validate SemVer 2.0.0 compliance and lockstep version alignment across
-# Cargo workspace, Python SDK, TypeScript SDK, CHANGELOG.md, and release tags.
 
 set -euo pipefail
 
@@ -78,7 +76,7 @@ SEMVER_RE = re.compile(
 def parse_toml_doc(path: pathlib.Path) -> dict:
     text = path.read_text(encoding="utf-8")
     try:
-        import tomllib  # Python 3.11+
+        import tomllib
 
         return tomllib.loads(text)
     except ModuleNotFoundError:

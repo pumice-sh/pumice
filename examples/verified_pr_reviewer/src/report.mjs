@@ -1,7 +1,3 @@
-/**
- * Markdown review formatter (verified-only output) and idempotent GitHub PR comment publisher.
- */
-
 export const COMMENT_MARKER = "<!-- pumice-verified-ai-review -->";
 
 function clipText(raw, maxBytes = 2048) {

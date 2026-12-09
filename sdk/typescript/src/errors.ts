@@ -140,9 +140,7 @@ export function parseHttpError(httpStatus: number, bodyText: string, cause?: unk
           message = parsed.error.message;
         }
       }
-    } catch {
-      // Preserve raw response body when the error payload is not JSON.
-    }
+    } catch {}
   }
 
   return createPumiceError(message, { code, httpStatus, cause });

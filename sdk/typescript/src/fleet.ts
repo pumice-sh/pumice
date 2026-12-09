@@ -271,9 +271,7 @@ export class FleetClient implements AsyncDisposable {
     this.fetchFn = options.fetch ?? globalThis.fetch;
   }
 
-  close(): void {
-    // Stateless HTTP client over fetch; kept for AsyncDisposable parity.
-  }
+  close(): void {}
 
   async [Symbol.asyncDispose](): Promise<void> {
     this.close();

@@ -1,7 +1,3 @@
-/**
- * CLI entrypoint and orchestrator for the execution-verified AI PR reviewer.
- */
-
 import { appendFile, mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { pathToFileURL } from "node:url";

@@ -21,20 +21,11 @@ import tempfile
 import uuid
 from pathlib import Path
 
-_SDK_SRC = Path(__file__).resolve().parent.parent / "sdk" / "python" / "src"
-if _SDK_SRC.is_dir() and str(_SDK_SRC) not in sys.path:
-    sys.path.insert(0, str(_SDK_SRC))
 
-from pumice import (  # noqa: E402
-    NetworkConfig,
-    PersistentDiskConfig,
-    ProxyUpstreamTlsMode,
-    PumiceClient,
-    SecretPlaceholderConfig,
-    WorkspaceConfig,
-    WorkspaceDriftPolicy,
-    WorkspaceGitMergeMode,
-)
+def _ensure_sdk_on_path() -> None:
+    sdk_src = Path(__file__).resolve().parent.parent / "sdk" / "python" / "src"
+    if sdk_src.is_dir() and str(sdk_src) not in sys.path:
+        sys.path.insert(0, str(sdk_src))
 
 
 def parse_args() -> argparse.Namespace:
@@ -75,6 +66,18 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> int:
+    _ensure_sdk_on_path()
+    from pumice import (
+        NetworkConfig,
+        PersistentDiskConfig,
+        ProxyUpstreamTlsMode,
+        PumiceClient,
+        SecretPlaceholderConfig,
+        WorkspaceConfig,
+        WorkspaceDriftPolicy,
+        WorkspaceGitMergeMode,
+    )
+
     args = parse_args()
     repo_dir = args.repo.resolve()
     socket_path = args.socket or None
@@ -82,8 +85,6 @@ def main() -> int:
     base_branch = f"base-{run_id}"
     agent_branch = f"agent-work-{run_id}"
 
-    # Prefer HOST_OPENAI_KEY if already present in pumiced's environment; otherwise write a
-    # host-only 0600 temporary secret file so this example works against an already-running daemon.
     temp_secret_file: Path | None = None
     if os.environ.get("HOST_OPENAI_KEY"):
         secret = SecretPlaceholderConfig(
@@ -105,7 +106,6 @@ def main() -> int:
 
     try:
         with PumiceClient(socket_path) as client:
-            # 1. Snapshot host repo into host-side CAS and fork a workspace branch.
             snap = client.workspace_snapshot(
                 repo_dir,
                 branch=base_branch,
@@ -113,13 +113,12 @@ def main() -> int:
                 git_repo=True,
             )
             print(
-                f"Snapshotted {snap.file_count} files ({snap.total_bytes} bytes) onto '{base_branch}' "
-                f"(git_branch={snap.git_branch or 'n/a'})"
+                f"Snapshotted {snap.file_count} files ({snap.total_bytes} bytes) "
+                f"onto '{base_branch}' (git_branch={snap.git_branch or 'n/a'})"
             )
             client.workspace_branch(base_branch, agent_branch)
 
             try:
-                # 2. Fork sandbox with default-deny egress + zero-trust secret placeholder + workspace.
                 network = NetworkConfig(
                     enabled=True,
                     allowed_hosts=["api.openai.com:443"],
@@ -149,7 +148,6 @@ def main() -> int:
                         print(f"Attached persistent disk {sb.disk.disk_id} at {sb.disk.mount_path}")
                     print(f"Guest sees opaque placeholder only: {sb.secret_placeholders}")
 
-                    # 3. Simulate an agent editing `/workspace` inside the microVM.
                     edit = sb.run(
                         [
                             "/bin/sh",
@@ -160,15 +158,15 @@ def main() -> int:
                     if not edit.ok:
                         raise RuntimeError(f"agent command failed: {edit.stderr}")
 
-                    # 4. Pull guest changes back to CAS branch.
-                    pull = sb.workspace_pull(agent_branch, guest_path="/workspace", message="add note")
+                    pull = sb.workspace_pull(
+                        agent_branch, guest_path="/workspace", message="add note"
+                    )
                     print(f"Pulled workspace: {pull.file_count} files")
 
-                # 5. Inspect structured diff + unified patch, dry-run merge-back, then commit to Git branch.
                 diff = client.workspace_diff(base_branch, agent_branch, include_patch=True)
                 print(
-                    f"Diff stats: +{diff.stats.added} -{diff.stats.deleted} ~{diff.stats.modified}\n"
-                    f"{diff.unified_patch}"
+                    f"Diff stats: +{diff.stats.added} -{diff.stats.deleted} "
+                    f"~{diff.stats.modified}\n{diff.unified_patch}"
                 )
 
                 dry = client.workspace_merge_back(
@@ -194,7 +192,6 @@ def main() -> int:
                     f"commit={merged.git_commit_oid}"
                 )
             finally:
-                # 6. Clean up temporary CAS branches.
                 for branch in (agent_branch, base_branch):
                     try:
                         client.workspace_delete_branch(branch)

@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# Deterministic packager and verifier for prebuilt Pumice guest assets (`vmlinux` + rootfs).
-# Produces:
-#   <output-dir>/pumice-assets-<version>-linux-<arch>.tar.gz
-#   <output-dir>/pumice-assets-<version>-linux-<arch>.tar.gz.sha256
 
 set -euo pipefail
 

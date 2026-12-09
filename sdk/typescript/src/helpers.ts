@@ -73,7 +73,6 @@ export function buildCheckpointTree(checkpoints: readonly CheckpointInfo[]): Che
     }
   }
 
-  // Fallback pass so disconnected parent cycles are preserved deterministically.
   const remaining = checkpoints.filter((cp) => !visited.has(cp.id)).sort(compareCheckpointOrder);
   for (const cp of remaining) {
     if (!visited.has(cp.id)) {

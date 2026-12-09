@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Empirically boot-test Pumice offline assets (vmlinux + RO 2 MiB-aligned rootfs.ext4 / rootfs.erofs)
-# with Firecracker over virtio-pmem (read_only=true, root_device=true) + DAX on /dev/kvm.
 
 set -euo pipefail
 
@@ -130,7 +128,6 @@ smoke_boot_one() {
     local rootfs="${ASSETS_DIR}/${rootfs_name}"
     [[ -f "${rootfs}" ]] || die "Missing ${rootfs_name}: ${rootfs}"
 
-    # 1. Verify manifest JSON & SHA-256 digests
     if command -v jq >/dev/null 2>&1; then
         local expected_vmlinux_sha expected_rootfs_sha actual_vmlinux_sha actual_rootfs_sha
         expected_vmlinux_sha="$(jq -r '.assets.vmlinux.sha256' "${MANIFEST}")"
@@ -143,7 +140,6 @@ smoke_boot_one() {
         printf '[smoke-boot] Verified manifest.json SHA-256 digests (%s)\n' "${rootfs_name}"
     fi
 
-    # 2. Verify 2 MiB alignment and filesystem header invariants
     local rootfs_size pmem_alignment
     rootfs_size="$(stat -c '%s' "${rootfs}")"
     pmem_alignment=$((2 * 1024 * 1024))
@@ -159,7 +155,6 @@ smoke_boot_one() {
         [[ $(( feature_incompat & 0x32 )) -eq 0 ]] || die "${rootfs_name} has compressed incompat features incompatible with FS_DAX (feature_incompat=${feature_incompat})"
     fi
 
-    # 3. Verify mandatory kernel configs if vmlinux.config is present
     if [[ -f "${VMLINUX_CFG}" ]]; then
         local erofs_missing=()
         local line
@@ -234,7 +229,6 @@ EOF
         exit 1
     fi
 
-    # Assert expected boot evidence
     grep -q '^PUMICE_SMOKE_BOOT_OK$' "${console_log}" || {
         printf '[smoke-boot] Missing PUMICE_SMOKE_BOOT_OK in serial output (%s):\n' "${expected_fs}" >&2
         cat "${console_log}" >&2

@@ -1,7 +1,3 @@
-/**
- * Zero-dependency HTTP client targeting pumice-hub lease and proxy routes.
- */
-
 function joinUrl(baseUrl, path) {
   const cleanBase = baseUrl.replace(/\/+$/, "");
   const cleanPath = path.startsWith("/") ? path : `/${path}`;
@@ -15,9 +11,7 @@ async function parseErrorMessage(res) {
     if (parsed?.error?.message) {
       return `${parsed.error.code ?? "error"}: ${parsed.error.message}`;
     }
-  } catch {
-    // Fall back to raw text when upstream did not emit JSON.
-  }
+  } catch {}
   return raw || res.statusText || "request failed";
 }
 

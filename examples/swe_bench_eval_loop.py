@@ -144,7 +144,6 @@ def parse_args() -> argparse.Namespace:
 
 
 def create_demo_repo(root: Path) -> tuple[Path, list[CandidatePatch], str]:
-    """Create a minimal POSIX-only SWE-bench-style repository and 4 candidate patches."""
     repo = root / "demo-swebench-repo"
     repo.mkdir(parents=True, exist_ok=True)
 
@@ -285,7 +284,6 @@ def load_patch_files(args: argparse.Namespace) -> list[CandidatePatch]:
 
 
 def scrape_prometheus_metrics(metrics_addr: str) -> dict[str, float]:
-    """Fetch scalar Prometheus counters/histograms from `pumiced --metrics-addr`."""
     raw = metrics_addr.strip()
     parsed_url = urllib.parse.urlsplit(raw if "://" in raw else f"http://{raw}")
     if not parsed_url.netloc:
@@ -333,8 +331,6 @@ def evaluate_candidate(
     with branch_lock:
         created_branches.append(cand_branch)
 
-    # Push the base CAS branch into `/workspace` on this warm sibling.
-    # (Post-rollback sandboxes have clean guest tmpfs, so daemon automatically runs a full sync.)
     sb.workspace_push(cand_branch, guest_path="/workspace", full_sync=True)
     sb.copy_in_bytes(candidate.patch.encode("utf-8"), "/tmp/candidate.patch")
 

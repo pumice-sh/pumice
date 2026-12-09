@@ -1,7 +1,3 @@
-/**
- * Keyless GitHub Actions OIDC exchange or explicit static `pm_hub_` bearer lookup.
- */
-
 export async function resolveHubBearer({
   hubToken = "",
   oidcAudience = "pumice-hub",

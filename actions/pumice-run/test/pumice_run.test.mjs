@@ -211,7 +211,6 @@ test("command failure triggers rollback retry, blocks high-risk patch, and alway
   };
 
   try {
-    // 1. High-risk patch blocked, lease still released.
     await assert.rejects(
       () => runAction(baseCfg, { env: {}, stdout: new PassThrough() }),
       /merge_guard blocked exported patch/,
@@ -220,7 +219,6 @@ test("command failure triggers rollback retry, blocks high-risk patch, and alway
     assert.equal(runAttempt, 2);
     assert.equal(released, true);
 
-    // 2. Safe patch succeeds and writes diff file.
     runAttempt = 1;
     rollbackCount = 0;
     released = false;

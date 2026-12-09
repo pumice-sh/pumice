@@ -1,11 +1,4 @@
 #!/usr/bin/env bash
-# Reproducible offline base asset builder for Pumice MVP 1.
-# Produces:
-#   - vmlinux        (uncompressed x86_64 ELF or aarch64 PE Image with verified CONFIG_* flags)
-#   - vmlinux.config (exact .config used to build/verify vmlinux)
-#   - rootfs.ext4    (4 KiB block-size RO ext4 image padded to an exact 2 MiB multiple; default)
-#   - rootfs.erofs   (optional 4 KiB chunk-deduped RO EROFS DAX image aligned to 2 MiB; --rootfs-fs erofs|both)
-#   - manifest.json  (asset version, kernel cmdline, sizes, and SHA-256 digests)
 
 set -euo pipefail
 
@@ -17,7 +10,7 @@ SMOKE_INIT_FILE="${SCRIPT_DIR}/smoke-init.sh"
 PMEM_ALIGNMENT=$((2 * 1024 * 1024)) # 2 MiB (Pmem::ALIGNMENT in Firecracker)
 EXT4_BLOCK_SIZE=4096               # Required by ext4 FS_DAX on 4 KiB PAGE_SIZE (x86_64 & arm64 4K)
 EROFS_BLOCK_SIZE=4096              # Required by EROFS FS_DAX on 4 KiB PAGE_SIZE (x86_64 & arm64 4K)
-EROFS_CHUNK_SIZE=4096              # 4 KiB chunk-based layout for EROFS S_DAX + content-addressed block dedup
+EROFS_CHUNK_SIZE=4096
 
 DEFAULT_OUTPUT_DIR="${PUMICE_ASSETS_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/pumice/assets/default}"
 DEFAULT_CACHE_DIR="${PUMICE_ASSETS_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/pumice-assets}"
@@ -152,7 +145,6 @@ CACHE_DIR="$(cd "${CACHE_DIR}" && pwd)"
 if [[ -n "${AGENT_BIN}" ]]; then
     [[ -f "${AGENT_BIN}" ]] || die "--agent-bin file not found: ${AGENT_BIN}"
     AGENT_BIN="$(cd "$(dirname "${AGENT_BIN}")" && pwd)/$(basename "${AGENT_BIN}")"
-    # Verify ELF magic bytes (7f 45 4c 46) and target e_machine (LE: 3e00=x86_64, b700=aarch64)
     ELF_MAGIC="$(od -An -tx1 -N4 "${AGENT_BIN}" | tr -d ' \n')"
     [[ "${ELF_MAGIC}" == "7f454c46" ]] || die "--agent-bin is not an ELF binary: ${AGENT_BIN}"
     ELF_MACHINE="$(od -An -tx1 -j18 -N2 "${AGENT_BIN}" | tr -d ' \n')"
@@ -163,24 +155,24 @@ if [[ -n "${AGENT_BIN}" ]]; then
     fi
 fi
 
-# Verify every mandatory CONFIG_*=y symbol in kernel.fragment is enabled in the target .config.
-# Pass require_erofs=0 when reusing a prebuilt kernel solely for an ext4 rootfs rebuild so older
-# pre-EROFS ext4 assets remain usable while newly built kernels and EROFS builds strictly require EROFS.
 verify_kernel_config() {
     local cfg="$1"
-    local require_erofs="${2:-1}"
+    local erofs_mode="${2:-require-erofs}"
     [[ -f "${cfg}" ]] || die "Kernel config not found: ${cfg}"
+    case "${erofs_mode}" in
+        require-erofs|allow-missing-erofs) ;;
+        *) die "Invalid erofs_mode for verify_kernel_config: ${erofs_mode}" ;;
+    esac
 
     local missing=()
     local erofs_missing=()
     local line
     while IFS= read -r line; do
-        # Strip comments and blank lines
         line="${line%%#*}"
         line="$(printf '%s' "${line}" | tr -d '[:space:]')"
         [[ -n "${line}" ]] || continue
         if ! grep -qxF "${line}" "${cfg}"; then
-            if [[ "${require_erofs}" -eq 0 && "${line}" == CONFIG_EROFS_FS* ]]; then
+            if [[ "${erofs_mode}" == "allow-missing-erofs" && "${line}" == CONFIG_EROFS_FS* ]]; then
                 erofs_missing+=("${line}")
             else
                 missing+=("${line}")
@@ -218,7 +210,6 @@ resolve_base_config() {
         return
     fi
 
-    # Fallback to latest Firecracker CI config for target arch
     candidate="${REPO_ROOT}/resources/guest_configs/microvm-kernel-ci-${TARGET_ARCH}-6.18.config"
     [[ -f "${candidate}" ]] || die "Could not locate Firecracker ${TARGET_ARCH} base kernel config"
     printf '%s' "${candidate}"
@@ -228,15 +219,15 @@ build_or_verify_kernel() {
     local out_vmlinux="${OUTPUT_DIR}/vmlinux"
     local out_config="${OUTPUT_DIR}/vmlinux.config"
 
-    local require_erofs_prebuilt=1
+    local erofs_mode="require-erofs"
     if [[ "${ROOTFS_FS}" == "ext4" ]]; then
-        require_erofs_prebuilt=0
+        erofs_mode="allow-missing-erofs"
     fi
 
     if [[ -n "${PREBUILT_VMLINUX}" ]]; then
         [[ -f "${PREBUILT_VMLINUX}" ]] || die "--vmlinux not found: ${PREBUILT_VMLINUX}"
         local cfg="${PREBUILT_CONFIG:-${PREBUILT_VMLINUX}.config}"
-        verify_kernel_config "${cfg}" "${require_erofs_prebuilt}"
+        verify_kernel_config "${cfg}" "${erofs_mode}"
         if [[ "$(realpath "${PREBUILT_VMLINUX}")" != "$(realpath -m "${out_vmlinux}")" ]]; then
             cp -f "${PREBUILT_VMLINUX}" "${out_vmlinux}"
         fi
@@ -252,7 +243,7 @@ build_or_verify_kernel() {
     if [[ "${SKIP_KERNEL}" -eq 1 ]]; then
         [[ -f "${out_vmlinux}" ]] || die "--skip-kernel specified, but ${out_vmlinux} does not exist"
         [[ -f "${out_config}" ]] || die "--skip-kernel specified, but ${out_config} does not exist"
-        verify_kernel_config "${out_config}" "${require_erofs_prebuilt}"
+        verify_kernel_config "${out_config}" "${erofs_mode}"
         BUILT_KERNEL_RELEASE="$(grep -m1 "${KERNEL_RELEASE_PREFIX}" "${out_config}" | awk '{print $3}' || true)"
         BUILT_KERNEL_RELEASE="${BUILT_KERNEL_RELEASE:-${KERNEL_VERSION}}"
         log "Reusing verified vmlinux in ${out_vmlinux} (${BUILT_KERNEL_RELEASE})"
@@ -302,13 +293,12 @@ build_or_verify_kernel() {
     awk 1 "${base_cfg}" "${FRAGMENT_FILE}" > "${build_dir}/.config"
     make -C "${src_dir}" O="${build_dir}" "${make_arch_args[@]}" olddefconfig
 
-    # Fail fast before compilation if Kconfig dropped any required option.
-    verify_kernel_config "${build_dir}/.config"
+    verify_kernel_config "${build_dir}/.config" "require-erofs"
 
     log "Compiling ${KERNEL_IMAGE_TARGET} (${TARGET_ARCH}) with -j${JOBS}..."
     make -C "${src_dir}" O="${build_dir}" "${make_arch_args[@]}" -j"${JOBS}" "${KERNEL_IMAGE_TARGET}"
 
-    verify_kernel_config "${build_dir}/.config"
+    verify_kernel_config "${build_dir}/.config" "require-erofs"
 
     cp -f "${build_dir}/${KERNEL_IMAGE_REL_PATH}" "${out_vmlinux}"
     cp -f "${build_dir}/.config" "${out_config}"
@@ -351,20 +341,16 @@ build_rootfs_docker() {
     fi
 
     docker "${docker_args[@]}" "${image}" /bin/sh -eu <<'DOCKER_EOF'
-MKFS_PKGS=""
 case "${PUMICE_ROOTFS_FS}" in
-    ext4) MKFS_PKGS="e2fsprogs" ;;
-    erofs) MKFS_PKGS="erofs-utils" ;;
-    both) MKFS_PKGS="e2fsprogs erofs-utils" ;;
+    ext4) apk add --no-cache e2fsprogs >/dev/null ;;
+    erofs) apk add --no-cache erofs-utils >/dev/null ;;
+    both) apk add --no-cache e2fsprogs erofs-utils >/dev/null ;;
 esac
-# shellcheck disable=SC2086
-apk add --no-cache ${MKFS_PKGS} >/dev/null
 
 ROOTFS=/tmp/pumice-rootfs
 rm -rf "${ROOTFS}"
 mkdir -p "${ROOTFS}"
 
-# Install minimal Alpine base + coding-agent toolchain into clean target root
 apk --root "${ROOTFS}" \
     --initdb \
     --arch "${PUMICE_TARGET_ARCH}" \
@@ -382,7 +368,6 @@ apk --root "${ROOTFS}" \
     git \
     ca-certificates >/dev/null
 
-# Ensure standard mount points and Pumice overlay directories exist
 mkdir -p \
     "${ROOTFS}/dev" \
     "${ROOTFS}/dev/pts" \
@@ -403,7 +388,6 @@ cat > "${ROOTFS}/etc/hosts" <<'HOSTS'
 ::1       localhost pumice
 HOSTS
 
-# Install smoke-test init script (always available at /sbin/pumice-smoke-init)
 install -m 0755 /in/smoke-init.sh "${ROOTFS}/sbin/pumice-smoke-init"
 
 if [ -f /in/pumice-agent ]; then
@@ -414,7 +398,6 @@ else
     ln -sf /sbin/pumice-smoke-init "${ROOTFS}/sbin/pumice-agent"
 fi
 
-# Strip apk caches to keep the RO rootfs compact
 rm -rf "${ROOTFS}/var/cache/apk/"* "${ROOTFS}/tmp/"*
 
 if [ "${PUMICE_ROOTFS_FS}" = "ext4" ] || [ "${PUMICE_ROOTFS_FS}" = "both" ]; then
@@ -434,7 +417,6 @@ if [ "${PUMICE_ROOTFS_FS}" = "ext4" ] || [ "${PUMICE_ROOTFS_FS}" = "both" ]; the
     rm -f "${TMP_IMG}"
     truncate -s "${ALIGNED_BYTES}" "${TMP_IMG}"
 
-    # 4 KiB block size is mandatory for ext4 FS_DAX on x86_64; ^has_journal keeps RO pmem mounts clean.
     mkfs.ext4 -q -F \
         -b "${PUMICE_EXT4_BLOCK_SIZE}" \
         -L pumice-rootfs \
@@ -451,20 +433,20 @@ if [ "${PUMICE_ROOTFS_FS}" = "erofs" ] || [ "${PUMICE_ROOTFS_FS}" = "both" ]; th
     TMP_EROFS="/out/.rootfs.erofs.tmp"
     rm -f "${TMP_EROFS}"
     ALIGN_BLKS=$(( PUMICE_PMEM_ALIGNMENT / PUMICE_EROFS_BLOCK_SIZE ))
-    EXTRA_OPTS=""
     if mkfs.erofs --help 2>&1 | grep -q -- '--fsalignblks'; then
-        EXTRA_OPTS="--fsalignblks=${ALIGN_BLKS}"
+        set -- "--fsalignblks=${ALIGN_BLKS}"
+    else
+        set --
     fi
     # Uncompressed 4 KiB block + 4 KiB chunk-based layout with noinline_data guarantees
     # EROFS_INODE_CHUNK_BASED so Linux sets S_DAX on all regular files while deduplicating
     # identical 4 KiB blocks.
-    # shellcheck disable=SC2086
     mkfs.erofs -d 1 \
         -b "${PUMICE_EROFS_BLOCK_SIZE}" \
         -L pumice-rootfs \
         --chunksize="${PUMICE_EROFS_CHUNK_SIZE}" \
         -E noinline_data \
-        ${EXTRA_OPTS} \
+        "$@" \
         "${TMP_EROFS}" "${ROOTFS}"
 
     ACTUAL_BYTES="$(stat -c '%s' "${TMP_EROFS}")"
@@ -603,17 +585,17 @@ fi
 
 if [ "${ROOTFS_FS}" = "erofs" ] || [ "${ROOTFS_FS}" = "both" ]; then
     ALIGN_BLKS=$(( PMEM_ALIGNMENT / EROFS_BLOCK_SIZE ))
-    EXTRA_OPTS=""
     if mkfs.erofs --help 2>&1 | grep -q -- '--fsalignblks'; then
-        EXTRA_OPTS="--fsalignblks=${ALIGN_BLKS}"
+        set -- "--fsalignblks=${ALIGN_BLKS}"
+    else
+        set --
     fi
-    # shellcheck disable=SC2086
     mkfs.erofs -d 1 \
         -b "${EROFS_BLOCK_SIZE}" \
         -L pumice-rootfs \
         --chunksize="${EROFS_CHUNK_SIZE}" \
         -E noinline_data \
-        ${EXTRA_OPTS} \
+        "$@" \
         "${TMP_EROFS}" "${ROOTFS}"
 
     ACTUAL_BYTES="$(stat -c '%s' "${TMP_EROFS}")"

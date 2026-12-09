@@ -1,7 +1,3 @@
-/**
- * Workspace sync (CAS delta via pumice CLI or zero-dependency tar.gz) and merge_guard patch export.
- */
-
 import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";

@@ -16,12 +16,11 @@ import os
 import sys
 from pathlib import Path
 
-# Allow running directly from the repo root without installing the `pumice` package.
-_SDK_SRC = Path(__file__).resolve().parent.parent / "sdk" / "python" / "src"
-if _SDK_SRC.is_dir() and str(_SDK_SRC) not in sys.path:
-    sys.path.insert(0, str(_SDK_SRC))
 
-from pumice import PreconditionError, PumiceClient  # noqa: E402
+def _ensure_sdk_on_path() -> None:
+    sdk_src = Path(__file__).resolve().parent.parent / "sdk" / "python" / "src"
+    if sdk_src.is_dir() and str(sdk_src) not in sys.path:
+        sys.path.insert(0, str(sdk_src))
 
 
 def parse_args() -> argparse.Namespace:
@@ -43,6 +42,9 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> int:
+    _ensure_sdk_on_path()
+    from pumice import PreconditionError, PumiceClient
+
     args = parse_args()
     socket_path = args.socket or None
 
@@ -53,7 +55,6 @@ def main() -> int:
             f"(arch={caps.host_arch}, kvm={caps.kvm_available})"
         )
 
-        # 1. Parallel rollout pool with in-place rollback between candidates.
         with client.rollout_pool(args.checkpoint, size=args.pool_size) as pool:
             def evaluate_candidate(sb, task_id: int) -> tuple[int, str]:
                 res = sb.run(
@@ -76,7 +77,6 @@ def main() -> int:
             for task_id, output in results[:4]:
                 print(f"  task {task_id}: {output}")
 
-        # 2. Multi-level checkpoint tree (C0 -> C1) for tree-search / shared warm sub-states.
         with client.fork(args.checkpoint, name="tree-parent") as sb_parent:
             prep = sb_parent.run(["/bin/sh", "-c", "echo shared-deps > /tmp/c1-layer.txt"])
             if not prep.ok:
@@ -92,7 +92,6 @@ def main() -> int:
         tree = client.checkpoint_tree(ancestor_checkpoint_id=args.checkpoint)
         print(f"Checkpoint subtree roots under {args.checkpoint}: {len(tree)}")
 
-        # Clean up C1 once leaf sandboxes are gone.
         try:
             removed = client.remove_checkpoint(c1.id, recursive=True)
             print(f"Removed checkpoints: {removed}")

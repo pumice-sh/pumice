@@ -681,7 +681,6 @@ class RolloutPool:
                         try:
                             sb.rollback()
                         except BaseException as rb_err:
-                            # Discard broken sibling so it is never reused; never mask `fn`'s error.
                             slots[slot_idx] = None
                             try:
                                 sb.remove(force=True)

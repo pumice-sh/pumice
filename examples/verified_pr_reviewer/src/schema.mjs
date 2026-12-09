@@ -1,7 +1,3 @@
-/**
- * Hypothesis validation and merge_guard patch safety helpers for verified PR review.
- */
-
 import { classifyHighRiskPaths, parseUnifiedDiffPaths } from "../../../actions/pumice-run/src/sync.mjs";
 
 const VALID_SEVERITIES = new Set(["high", "medium", "low"]);

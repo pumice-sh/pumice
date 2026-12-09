@@ -203,7 +203,6 @@ test("keyless OIDC + OpenAI proposer verifies bug, suppresses false positive, bl
     assert.ok(postedComments[0].includes("merge_guard"));
     assert.ok(!postedComments[0].includes("Suspected race condition"));
 
-    // Second run finds marker and updates comment via PATCH instead of creating duplicate.
     existingComments = [{ id: 700, body: postedComments[0] }];
     const second = await runVerifiedReview(baseCfg, { env });
     assert.equal(second.commentResult.action, "updated");
