@@ -79,17 +79,29 @@ pub struct AgentTokenMetadata {
     pub expired: bool,
 }
 
+/// Trait implemented by distinct token scope types stored in [`ScopedTokenStore`].
+pub(crate) trait TokenScope: Clone + fmt::Debug {
+    fn token_id(&self) -> &str;
+    fn expires_at(&self) -> Option<SystemTime>;
+}
+
 #[derive(Clone)]
-struct StoredAgentToken {
+struct StoredToken<S> {
     digest: [u8; 32],
     token_len: usize,
-    scope: AgentTokenScope,
+    scope: S,
     created_at: SystemTime,
 }
 
-impl fmt::Debug for StoredAgentToken {
+impl<S: TokenScope> StoredToken<S> {
+    fn is_expired(&self, now: SystemTime) -> bool {
+        self.scope.expires_at().is_some_and(|exp| now >= exp)
+    }
+}
+
+impl<S: fmt::Debug> fmt::Debug for StoredToken<S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("StoredAgentToken")
+        f.debug_struct("StoredToken")
             .field("digest", &"[REDACTED]")
             .field("token_len", &self.token_len)
             .field("scope", &self.scope)
@@ -98,17 +110,166 @@ impl fmt::Debug for StoredAgentToken {
     }
 }
 
+/// Shared thread-safe in-memory store of SHA-256 hashed scoped bearer tokens.
+#[derive(Debug)]
+pub(crate) struct ScopedTokenStore<S> {
+    tokens: RwLock<HashMap<String, StoredToken<S>>>,
+}
+
+impl<S> Default for ScopedTokenStore<S> {
+    fn default() -> Self {
+        Self {
+            tokens: RwLock::new(HashMap::new()),
+        }
+    }
+}
+
+impl<S: TokenScope> ScopedTokenStore<S> {
+    #[must_use]
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn insert(
+        &self,
+        raw_token: &str,
+        scope: S,
+        created_at: SystemTime,
+        prune_expired: bool,
+    ) -> Result<()> {
+        if raw_token.is_empty() {
+            bail!("token must not be empty");
+        }
+        if scope.token_id().is_empty() {
+            bail!("token_id must not be empty");
+        }
+        let (digest, token_len) = token_digest(raw_token);
+        let token_id = scope.token_id().to_owned();
+        let stored = StoredToken {
+            digest,
+            token_len,
+            scope,
+            created_at,
+        };
+        let mut guard = self
+            .tokens
+            .write()
+            .map_err(|_| anyhow::anyhow!("token store lock poisoned"))?;
+        if prune_expired {
+            guard.retain(|_, existing| !existing.is_expired(created_at));
+        }
+        guard.insert(token_id, stored);
+        Ok(())
+    }
+
+    pub(crate) fn mint_with<F>(
+        &self,
+        id_prefix: &str,
+        token_prefix: &str,
+        now: SystemTime,
+        prune_expired: bool,
+        build_scope: F,
+    ) -> Result<(String, S)>
+    where
+        F: FnOnce(String) -> S,
+    {
+        let token_id = format!("{id_prefix}-{}", &Uuid::new_v4().simple().to_string()[..12]);
+        let raw_token = format!(
+            "{token_prefix}{}{}",
+            Uuid::new_v4().simple(),
+            Uuid::new_v4().simple()
+        );
+        let scope = build_scope(token_id);
+        self.insert(&raw_token, scope.clone(), now, prune_expired)?;
+        Ok((raw_token, scope))
+    }
+
+    #[must_use]
+    pub(crate) fn verify(&self, provided: &str) -> Option<S> {
+        if provided.is_empty() {
+            return None;
+        }
+        let (provided_digest, provided_len) = token_digest(provided);
+        let now = SystemTime::now();
+        let guard = self.tokens.read().ok()?;
+        let mut matched: Option<S> = None;
+
+        for entry in guard.values() {
+            if constant_time_hash_eq(
+                &entry.digest,
+                entry.token_len,
+                &provided_digest,
+                provided_len,
+            ) && !entry.is_expired(now)
+            {
+                matched = Some(entry.scope.clone());
+            }
+        }
+        matched
+    }
+
+    #[must_use]
+    pub(crate) fn revoke(&self, token_id: &str) -> bool {
+        let Ok(mut guard) = self.tokens.write() else {
+            return false;
+        };
+        guard.remove(token_id).is_some()
+    }
+
+    #[must_use]
+    pub(crate) fn list_mapped<T, F>(&self, include_expired: bool, map: F) -> Vec<T>
+    where
+        F: Fn(&S, SystemTime, bool) -> T,
+    {
+        let Ok(guard) = self.tokens.read() else {
+            return Vec::new();
+        };
+        let now = SystemTime::now();
+        guard
+            .values()
+            .filter_map(|entry| {
+                let expired = entry.is_expired(now);
+                if !include_expired && expired {
+                    return None;
+                }
+                Some(map(&entry.scope, entry.created_at, expired))
+            })
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mutate_scope_for_test(&self, token_id: &str, f: impl FnOnce(&mut S)) {
+        let mut guard = self.tokens.write().expect("token store lock poisoned");
+        let entry = guard
+            .get_mut(token_id)
+            .expect("token_id not found in store");
+        f(&mut entry.scope);
+    }
+}
+
+impl TokenScope for AgentTokenScope {
+    fn token_id(&self) -> &str {
+        &self.token_id
+    }
+
+    fn expires_at(&self) -> Option<SystemTime> {
+        self.expires_at
+    }
+}
+
 /// Thread-safe in-memory store of SHA-256 hashed agent bearer tokens.
 #[derive(Debug, Default)]
 pub struct AgentTokenStore {
-    tokens: RwLock<HashMap<String, StoredAgentToken>>,
+    inner: ScopedTokenStore<AgentTokenScope>,
 }
 
 impl AgentTokenStore {
     /// Create an empty [`AgentTokenStore`].
     #[must_use]
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            inner: ScopedTokenStore::new(),
+        }
     }
 
     /// Pre-seed a static agent token (e.g. from `--http-agent-token`) hashed at rest.
@@ -122,19 +283,8 @@ impl AgentTokenStore {
         if scope.token_id.is_empty() {
             bail!("agent token_id must not be empty");
         }
-        let (digest, token_len) = token_digest(raw_token);
-        let stored = StoredAgentToken {
-            digest,
-            token_len,
-            scope: scope.clone(),
-            created_at: SystemTime::now(),
-        };
-        let mut guard = self
-            .tokens
-            .write()
-            .map_err(|_| anyhow::anyhow!("agent token store lock poisoned"))?;
-        guard.insert(scope.token_id, stored);
-        Ok(())
+        self.inner
+            .insert(raw_token, scope, SystemTime::now(), false)
     }
 
     /// Mint a new cryptographically random agent token with optional confinement scope and TTL.
@@ -158,32 +308,14 @@ impl AgentTokenStore {
             None => None,
         };
 
-        let token_id = format!("agtok-{}", &Uuid::new_v4().simple().to_string()[..12]);
-        let raw_token = format!(
-            "pm_ag_{}{}",
-            Uuid::new_v4().simple(),
-            Uuid::new_v4().simple()
-        );
-        let (digest, token_len) = token_digest(&raw_token);
-
-        let scope = AgentTokenScope {
-            token_id: token_id.clone(),
-            sandbox_id,
-            workspace_branch,
-            expires_at,
-        };
-        let stored = StoredAgentToken {
-            digest,
-            token_len,
-            scope: scope.clone(),
-            created_at: now,
-        };
-
-        let mut guard = self
-            .tokens
-            .write()
-            .map_err(|_| anyhow::anyhow!("agent token store lock poisoned"))?;
-        guard.insert(token_id, stored);
+        let (raw_token, scope) =
+            self.inner
+                .mint_with("agtok", "pm_ag_", now, false, |token_id| AgentTokenScope {
+                    token_id,
+                    sandbox_id,
+                    workspace_branch,
+                    expires_at,
+                })?;
 
         Ok(MintedAgentToken {
             token: raw_token,
@@ -197,57 +329,28 @@ impl AgentTokenStore {
     /// Returns `None` if no token matches or if the matching token has expired.
     #[must_use]
     pub fn verify(&self, provided: &str) -> Option<AgentTokenScope> {
-        if provided.is_empty() {
-            return None;
-        }
-        let (provided_digest, provided_len) = token_digest(provided);
-        let now = SystemTime::now();
-        let guard = self.tokens.read().ok()?;
-        let mut matched: Option<AgentTokenScope> = None;
-
-        for entry in guard.values() {
-            if constant_time_hash_eq(
-                &entry.digest,
-                entry.token_len,
-                &provided_digest,
-                provided_len,
-            ) {
-                let expired = entry.scope.expires_at.is_some_and(|exp| now >= exp);
-                if !expired {
-                    matched = Some(entry.scope.clone());
-                }
-            }
-        }
-        matched
+        self.inner.verify(provided)
     }
 
     /// Revoke an issued agent token by `token_id`, returning `true` if it existed.
     #[must_use]
     pub fn revoke(&self, token_id: &str) -> bool {
-        let Ok(mut guard) = self.tokens.write() else {
-            return false;
-        };
-        guard.remove(token_id).is_some()
+        self.inner.revoke(token_id)
     }
 
     /// List redacted metadata for all currently stored agent tokens (never returns raw tokens).
     #[must_use]
     pub fn list(&self) -> Vec<AgentTokenMetadata> {
-        let Ok(guard) = self.tokens.read() else {
-            return Vec::new();
-        };
-        let now = SystemTime::now();
-        let mut out: Vec<AgentTokenMetadata> = guard
-            .values()
-            .map(|entry| AgentTokenMetadata {
-                token_id: entry.scope.token_id.clone(),
-                sandbox_id: entry.scope.sandbox_id.clone(),
-                workspace_branch: entry.scope.workspace_branch.clone(),
-                created_at: entry.created_at,
-                expires_at: entry.scope.expires_at,
-                expired: entry.scope.expires_at.is_some_and(|exp| now >= exp),
-            })
-            .collect();
+        let mut out =
+            self.inner
+                .list_mapped(true, |scope, created_at, expired| AgentTokenMetadata {
+                    token_id: scope.token_id.clone(),
+                    sandbox_id: scope.sandbox_id.clone(),
+                    workspace_branch: scope.workspace_branch.clone(),
+                    created_at,
+                    expires_at: scope.expires_at,
+                    expired,
+                });
         out.sort_by(|a, b| {
             a.created_at
                 .cmp(&b.created_at)

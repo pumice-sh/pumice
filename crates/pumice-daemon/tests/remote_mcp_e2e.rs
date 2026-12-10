@@ -921,10 +921,20 @@ async fn mcp_endpoint_tools_list_scope_enforcement_and_loopback_agent_strictness
             "sandbox_checkpoint",
             json!({ "sandbox_id": "sb-other", "name": "cp" }),
         ),
+        (
+            "sandbox_checkpoint",
+            json!({ "sandbox_id": "sb-1", "name": "cp-own" }),
+        ),
+        ("sandbox_checkpoint", json!({ "name": "cp-omitted" })),
+        ("sandbox_fork", json!({ "checkpoint_id": "cp-any" })),
         ("sandbox_rollback", json!({ "sandbox_id": "sb-other" })),
         (
             "workspace_diff",
             json!({ "base_branch": "main", "target_branch": "other-branch" }),
+        ),
+        (
+            "workspace_diff",
+            json!({ "base_branch": "main", "include_patch": true }),
         ),
     ] {
         let res = send_json(
@@ -1155,18 +1165,50 @@ async fn mcp_endpoint_tools_list_scope_enforcement_and_loopback_agent_strictness
     assert_eq!(batch_err.status, 400);
     assert_eq!(batch_err.json()["error"]["code"], -32600);
 
-    let diff_res = send_json(
+    let same_branch_diff = send_json(
         addr,
         "POST",
         "/mcp",
         Some(&agent_tok),
         Some(json!({
             "jsonrpc": "2.0",
+            "id": 13,
+            "method": "tools/call",
+            "params": {
+                "name": "workspace_diff",
+                "arguments": { "base_branch": "agent/sb-1" }
+            }
+        })),
+    )
+    .await;
+    assert_eq!(same_branch_diff.status, 200);
+    let same_branch_text = same_branch_diff.json()["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let same_branch_out: Value = serde_json::from_str(&same_branch_text).unwrap();
+    assert_eq!(same_branch_out["stats"]["modified"], 0);
+
+    let mint_unscoped = send_json(addr, "POST", "/v1/agent-tokens", None, Some(json!({}))).await;
+    assert_eq!(mint_unscoped.status, 201);
+    let unscoped_agent_tok = mint_unscoped.json()["token"].as_str().unwrap().to_owned();
+
+    let diff_res = send_json(
+        addr,
+        "POST",
+        "/mcp",
+        Some(&unscoped_agent_tok),
+        Some(json!({
+            "jsonrpc": "2.0",
             "id": 14,
             "method": "tools/call",
             "params": {
                 "name": "workspace_diff",
-                "arguments": { "base_branch": "main", "include_patch": true }
+                "arguments": {
+                    "base_branch": "main",
+                    "target_branch": "agent/sb-1",
+                    "include_patch": true
+                }
             }
         })),
     )
@@ -1943,13 +1985,26 @@ async fn live_kvm_e2e_remote_mcp_exec_file_checkpoint_fork_rollback_and_diff() {
     );
     assert!(exec_out["stdout"].as_str().unwrap().contains("kvm-mcp-ok"));
 
+    let denied_cp = call_mcp_tool(
+        addr,
+        &agent_tok,
+        5,
+        "sandbox_checkpoint",
+        json!({ "name": "mcp-live-cp-denied" }),
+    )
+    .await;
+    assert_eq!(
+        denied_cp["error"]["code"], -32003,
+        "expected -32003 for sandbox-scoped agent checkpoint, got {denied_cp}"
+    );
+
     let (cp_err, cp_out) = parse_mcp_tool_text(
         &call_mcp_tool(
             addr,
-            &agent_tok,
-            5,
+            &op_token,
+            50,
             "sandbox_checkpoint",
-            json!({ "name": "mcp-live-cp" }),
+            json!({ "sandbox_id": sb_id, "name": "mcp-live-cp" }),
         )
         .await,
     );
@@ -2007,11 +2062,24 @@ async fn live_kvm_e2e_remote_mcp_exec_file_checkpoint_fork_rollback_and_diff() {
             .contains("reverted-clean")
     );
 
+    let denied_fork = call_mcp_tool(
+        addr,
+        &agent_tok,
+        10,
+        "sandbox_fork",
+        json!({ "checkpoint_id": cp_id, "name": "mcp-live-fork-denied" }),
+    )
+    .await;
+    assert_eq!(
+        denied_fork["error"]["code"], -32003,
+        "expected -32003 for sandbox-scoped agent fork, got {denied_fork}"
+    );
+
     let (fork_err, fork_out) = parse_mcp_tool_text(
         &call_mcp_tool(
             addr,
-            &agent_tok,
-            10,
+            &op_token,
+            100,
             "sandbox_fork",
             json!({ "checkpoint_id": cp_id, "name": "mcp-live-fork" }),
         )
@@ -2046,13 +2114,30 @@ async fn live_kvm_e2e_remote_mcp_exec_file_checkpoint_fork_rollback_and_diff() {
     assert_eq!(op_run_forked.status, 200);
     assert_eq!(op_run_forked.json()["stdout"], "before-checkpoint\n");
 
+    let denied_diff = call_mcp_tool(
+        addr,
+        &agent_tok,
+        12,
+        "workspace_diff",
+        json!({ "base_branch": "base", "include_patch": true }),
+    )
+    .await;
+    assert_eq!(
+        denied_diff["error"]["code"], -32003,
+        "expected -32003 for branch-scoped agent cross-branch diff, got {denied_diff}"
+    );
+
     let (diff_err, diff_out) = parse_mcp_tool_text(
         &call_mcp_tool(
             addr,
-            &agent_tok,
-            12,
+            &op_token,
+            120,
             "workspace_diff",
-            json!({ "base_branch": "base", "include_patch": true }),
+            json!({
+                "base_branch": "base",
+                "target_branch": "agent/live-kvm",
+                "include_patch": true
+            }),
         )
         .await,
     );

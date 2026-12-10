@@ -445,8 +445,8 @@ async fn handle_tools_call(
         call_params.arguments
     };
 
-    if let AuthPrincipal::Lease(scope) = principal {
-        match call_params.name.as_str() {
+    match principal {
+        AuthPrincipal::Lease(scope) => match call_params.name.as_str() {
             "sandbox_exec" | "sandbox_read_file" | "sandbox_write_file" if !scope.allow_exec => {
                 return Err(RpcError::scope_mismatch(
                     "lease token lacks allow_exec capability",
@@ -468,7 +468,18 @@ async fn handle_tools_call(
                 ));
             }
             _ => {}
+        },
+        AuthPrincipal::Agent(scope) if scope.sandbox_id.is_some() => {
+            if matches!(
+                call_params.name.as_str(),
+                "sandbox_fork" | "sandbox_checkpoint"
+            ) {
+                return Err(RpcError::scope_mismatch(
+                    "scope mismatch: sandbox-scoped agent tokens cannot fork new sandboxes or create checkpoints",
+                ));
+            }
         }
+        AuthPrincipal::Operator | AuthPrincipal::Agent(_) => {}
     }
 
     match call_params.name.as_str() {
@@ -834,9 +845,14 @@ async fn call_workspace_diff(
     if args.base_branch.is_empty() {
         return Err(RpcError::invalid_params("`base_branch` must not be empty"));
     }
-    if matches!(principal, AuthPrincipal::Lease(_)) && args.base_branch != target_branch {
+    let branch_confined = match principal {
+        AuthPrincipal::Lease(_) => true,
+        AuthPrincipal::Agent(scope) => scope.workspace_branch.is_some(),
+        AuthPrincipal::Operator => false,
+    };
+    if branch_confined && args.base_branch != target_branch {
         return Err(RpcError::scope_mismatch(
-            "lease token cannot diff against a different base_branch",
+            "scope mismatch: branch-scoped token cannot diff against a different base_branch",
         ));
     }
 

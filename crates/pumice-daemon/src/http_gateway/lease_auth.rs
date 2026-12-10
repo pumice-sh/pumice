@@ -1,8 +1,6 @@
 //! Scoped, short-lived lease bearer token store and HTTP management handlers.
 
-use std::collections::HashMap;
 use std::fmt;
-use std::sync::RwLock;
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Result, bail};
@@ -10,10 +8,9 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use pumice_cas::BranchName;
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use super::GatewayState;
-use super::auth::{constant_time_digest_eq, system_time_to_unix_ms, token_digest};
+use super::auth::{ScopedTokenStore, TokenScope, system_time_to_unix_ms};
 use super::types::{DeletedResponseJson, HttpGatewayError, JsonBody, JsonResponse};
 
 /// Default TTL (15 minutes) used when `POST /v1/lease-tokens` omits `ttl_secs`.
@@ -81,37 +78,29 @@ pub struct LeaseTokenMetadata {
     pub expires_at: SystemTime,
 }
 
-#[derive(Clone)]
-struct StoredLeaseToken {
-    digest: [u8; 32],
-    token_len: usize,
-    scope: LeaseTokenScope,
-    created_at: SystemTime,
-}
+impl TokenScope for LeaseTokenScope {
+    fn token_id(&self) -> &str {
+        &self.token_id
+    }
 
-impl fmt::Debug for StoredLeaseToken {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("StoredLeaseToken")
-            .field("token_id", &self.scope.token_id)
-            .field("lease_id", &self.scope.lease_id)
-            .field("sandbox_id", &self.scope.sandbox_id)
-            .field("workspace_branch", &self.scope.workspace_branch)
-            .field("expires_at", &self.scope.expires_at)
-            .finish()
+    fn expires_at(&self) -> Option<SystemTime> {
+        Some(self.expires_at)
     }
 }
 
 /// Thread-safe in-memory store for short-lived, sandbox-confined lease bearer tokens.
 #[derive(Debug, Default)]
 pub struct LeaseTokenStore {
-    tokens: RwLock<HashMap<String, StoredLeaseToken>>,
+    inner: ScopedTokenStore<LeaseTokenScope>,
 }
 
 impl LeaseTokenStore {
     /// Create an empty lease token store.
     #[must_use]
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            inner: ScopedTokenStore::new(),
+        }
     }
 
     /// Mint a new cryptographically random lease bearer token.
@@ -150,38 +139,19 @@ impl LeaseTokenStore {
             .checked_add(Duration::from_secs(spec.ttl_secs))
             .ok_or_else(|| anyhow::anyhow!("ttl_secs {} overflows SystemTime", spec.ttl_secs))?;
 
-        let token_id = format!("lstok-{}", &Uuid::new_v4().simple().to_string()[..12]);
-        let raw_token = format!(
-            "pm_ls_{}{}",
-            Uuid::new_v4().simple(),
-            Uuid::new_v4().simple()
-        );
-        let (digest, token_len) = token_digest(&raw_token);
-
-        let scope = LeaseTokenScope {
-            token_id: token_id.clone(),
-            lease_id,
-            sandbox_id,
-            workspace_branch,
-            allow_exec: spec.allow_exec,
-            allow_rollback: spec.allow_rollback,
-            allow_cas_sync: spec.allow_cas_sync,
-            allow_mcp: spec.allow_mcp,
-            expires_at,
-        };
-        let stored = StoredLeaseToken {
-            digest,
-            token_len,
-            scope: scope.clone(),
-            created_at: now,
-        };
-
-        let mut guard = self
-            .tokens
-            .write()
-            .map_err(|_| anyhow::anyhow!("lease token store lock poisoned"))?;
-        guard.retain(|_, existing| now < existing.scope.expires_at);
-        guard.insert(token_id, stored);
+        let (raw_token, scope) =
+            self.inner
+                .mint_with("lstok", "pm_ls_", now, true, |token_id| LeaseTokenScope {
+                    token_id,
+                    lease_id,
+                    sandbox_id,
+                    workspace_branch,
+                    allow_exec: spec.allow_exec,
+                    allow_rollback: spec.allow_rollback,
+                    allow_cas_sync: spec.allow_cas_sync,
+                    allow_mcp: spec.allow_mcp,
+                    expires_at,
+                })?;
 
         Ok(MintedLeaseToken {
             token: raw_token,
@@ -193,51 +163,32 @@ impl LeaseTokenStore {
     /// Verify a presented bearer token in constant time across active, unexpired tokens.
     #[must_use]
     pub fn verify(&self, provided: &str) -> Option<LeaseTokenScope> {
-        let now = SystemTime::now();
-        let guard = self.tokens.read().ok()?;
-        let mut matched: Option<LeaseTokenScope> = None;
-        for stored in guard.values() {
-            if constant_time_digest_eq(&stored.digest, stored.token_len, provided)
-                && now < stored.scope.expires_at
-            {
-                matched = Some(stored.scope.clone());
-            }
-        }
-        matched
+        self.inner.verify(provided)
     }
 
     /// Revoke an active lease token by ID, returning `true` if it existed.
     #[must_use]
     pub fn revoke(&self, token_id: &str) -> bool {
-        let Ok(mut guard) = self.tokens.write() else {
-            return false;
-        };
-        guard.remove(token_id).is_some()
+        self.inner.revoke(token_id)
     }
 
     /// List active (non-expired) lease tokens without exposing raw token secrets.
     #[must_use]
     pub fn list(&self) -> Vec<LeaseTokenMetadata> {
-        let now = SystemTime::now();
-        let Ok(guard) = self.tokens.read() else {
-            return Vec::new();
-        };
-        let mut out: Vec<LeaseTokenMetadata> = guard
-            .values()
-            .filter(|stored| now < stored.scope.expires_at)
-            .map(|stored| LeaseTokenMetadata {
-                token_id: stored.scope.token_id.clone(),
-                lease_id: stored.scope.lease_id.clone(),
-                sandbox_id: stored.scope.sandbox_id.clone(),
-                workspace_branch: stored.scope.workspace_branch.clone(),
-                allow_exec: stored.scope.allow_exec,
-                allow_rollback: stored.scope.allow_rollback,
-                allow_cas_sync: stored.scope.allow_cas_sync,
-                allow_mcp: stored.scope.allow_mcp,
-                created_at: stored.created_at,
-                expires_at: stored.scope.expires_at,
-            })
-            .collect();
+        let mut out = self
+            .inner
+            .list_mapped(false, |scope, created_at, _| LeaseTokenMetadata {
+                token_id: scope.token_id.clone(),
+                lease_id: scope.lease_id.clone(),
+                sandbox_id: scope.sandbox_id.clone(),
+                workspace_branch: scope.workspace_branch.clone(),
+                allow_exec: scope.allow_exec,
+                allow_rollback: scope.allow_rollback,
+                allow_cas_sync: scope.allow_cas_sync,
+                allow_mcp: scope.allow_mcp,
+                created_at,
+                expires_at: scope.expires_at,
+            });
         out.sort_by(|a, b| a.token_id.cmp(&b.token_id));
         out
     }
@@ -396,6 +347,9 @@ pub(super) async fn handle_revoke_lease_token(
     Path(id): Path<String>,
 ) -> Result<JsonResponse<DeletedResponseJson>, HttpGatewayError> {
     if state.lease_tokens.revoke(&id) {
+        if let Ok(mut uploaded) = state.lease_uploaded_blobs.write() {
+            uploaded.remove(&id);
+        }
         Ok(JsonResponse(DeletedResponseJson { deleted: true }))
     } else {
         Err(HttpGatewayError::not_found(format!(
@@ -488,13 +442,13 @@ mod tests {
         expired.allow_cas_sync = false;
         expired.workspace_branch = None;
         let minted = store.mint(expired).unwrap();
-        {
-            let mut guard = store.tokens.write().unwrap();
-            let entry = guard.get_mut(&minted.scope.token_id).unwrap();
-            entry.scope.expires_at = SystemTime::now()
-                .checked_sub(Duration::from_secs(1))
-                .unwrap();
-        }
+        store
+            .inner
+            .mutate_scope_for_test(&minted.scope.token_id, |scope| {
+                scope.expires_at = SystemTime::now()
+                    .checked_sub(Duration::from_secs(1))
+                    .unwrap();
+            });
         assert!(store.verify(&minted.token).is_none());
         assert!(store.list().is_empty());
     }

@@ -298,3 +298,89 @@ async fn hub_tunnel_agent_retries_dispatches_router_pongs_and_recovers() {
     let _ = hub_stop_tx.send(());
     let _ = hub_task.await;
 }
+
+#[tokio::test]
+async fn tunnel_router_requires_auth_and_rejects_unauthenticated_requests() {
+    use tower::ServiceExt;
+
+    let tmp = TempDir::new().unwrap();
+    let cfg = make_test_config(&tmp, &[]);
+    let mgr = SandboxManager::new(cfg).unwrap();
+
+    assert!(
+        HttpGatewayServer::tunnel_router(Arc::clone(&mgr), None, None).is_err(),
+        "tunnel_router must reject missing auth_token"
+    );
+    assert!(
+        HttpGatewayServer::tunnel_router(Arc::clone(&mgr), Some("   ".to_owned()), None).is_err(),
+        "tunnel_router must reject whitespace-only auth_token"
+    );
+
+    let router =
+        HttpGatewayServer::tunnel_router(Arc::clone(&mgr), Some(OP_TOKEN.to_owned()), None)
+            .expect("build tunnel router");
+
+    let unauth_req = axum::http::Request::builder()
+        .method("GET")
+        .uri("/v1/node/status")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let unauth_resp = router.clone().oneshot(unauth_req).await.unwrap();
+    assert_eq!(unauth_resp.status(), StatusCode::UNAUTHORIZED);
+
+    let healthz_req = axum::http::Request::builder()
+        .method("GET")
+        .uri("/v1/healthz")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let healthz_resp = router.clone().oneshot(healthz_req).await.unwrap();
+    assert_eq!(healthz_resp.status(), StatusCode::OK);
+
+    let auth_req = axum::http::Request::builder()
+        .method("GET")
+        .uri("/v1/node/status")
+        .header("authorization", format!("Bearer {OP_TOKEN}"))
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let auth_resp = router.oneshot(auth_req).await.unwrap();
+    assert_eq!(auth_resp.status(), StatusCode::OK);
+
+    let loopback_srv = HttpGatewayServer::bind_with_options(
+        "127.0.0.1:0".parse().unwrap(),
+        Arc::clone(&mgr),
+        None,
+        false,
+        None,
+    )
+    .await
+    .expect("bind loopback server without auth");
+    let shared_tunnel_router = loopback_srv
+        .tunnel_axum_router(TUNNEL_TOKEN)
+        .expect("build tunnel router from unauthenticated loopback server");
+
+    let shared_unauth = shared_tunnel_router
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method("GET")
+                .uri("/v1/node/status")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(shared_unauth.status(), StatusCode::UNAUTHORIZED);
+
+    let shared_auth = shared_tunnel_router
+        .oneshot(
+            axum::http::Request::builder()
+                .method("GET")
+                .uri("/v1/node/status")
+                .header("authorization", format!("Bearer {TUNNEL_TOKEN}"))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(shared_auth.status(), StatusCode::OK);
+}

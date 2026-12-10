@@ -211,8 +211,48 @@ fn is_commit_ancestor(
     Ok(false)
 }
 
+fn lease_branch_blob_digests(
+    store: &WorkspaceStore,
+    scope: &LeaseTokenScope,
+) -> Result<HashSet<Digest>, HttpGatewayError> {
+    if !scope.allow_cas_sync {
+        return Err(HttpGatewayError::forbidden(
+            "lease token lacks allow_cas_sync capability",
+        ));
+    }
+    let Some(ref raw_branch) = scope.workspace_branch else {
+        return Err(HttpGatewayError::forbidden(
+            "lease token is not bound to a workspace branch",
+        ));
+    };
+    let branch = BranchName::parse(raw_branch)
+        .map_err(|_| HttpGatewayError::forbidden("invalid lease workspace branch"))?;
+    match store.branch_head(&branch) {
+        Ok(head) => {
+            let commit = store.get_commit(head).map_err(map_cas_http_error)?;
+            let flat = store
+                .objects()
+                .flatten_tree(commit.tree)
+                .map_err(map_cas_http_error)?;
+            Ok(flat.values().filter_map(FlatEntry::file_digest).collect())
+        }
+        Err(CasError::BranchNotFound { .. }) => Ok(HashSet::new()),
+        Err(other) => Err(map_cas_http_error(other)),
+    }
+}
+
+fn lease_uploaded_digests(state: &GatewayState, token_id: &str) -> HashSet<Digest> {
+    state
+        .lease_uploaded_blobs
+        .read()
+        .ok()
+        .and_then(|map| map.get(token_id).cloned())
+        .unwrap_or_default()
+}
+
 pub(super) async fn handle_missing_blobs(
     State(state): State<GatewayState>,
+    Extension(principal): Extension<AuthPrincipal>,
     JsonBody(body): JsonBody<CasMissingBlobsRequestJson>,
 ) -> Result<JsonResponse<CasMissingBlobsResponseJson>, HttpGatewayError> {
     let mut parsed = Vec::with_capacity(body.digests.len());
@@ -220,24 +260,66 @@ pub(super) async fn handle_missing_blobs(
         parsed.push(parse_digest_param(raw)?);
     }
     let store = state.manager.workspaces().store().clone();
-    let missing_digests = run_cas_blocking({
-        let store = store.clone();
-        move || Ok(store.missing_blobs(&parsed))
-    })
-    .await?;
 
-    let remaining = if let Some(hydrator) = state.manager.artifact_hydrator() {
-        hydrator.hydrate_cas_blobs(&store, &missing_digests).await
+    let missing = if let AuthPrincipal::Lease(scope) = principal {
+        let uploaded = lease_uploaded_digests(&state, &scope.token_id);
+        let (authorized_set, missing_authorized) = run_cas_blocking({
+            let store = store.clone();
+            let parsed = parsed.clone();
+            move || {
+                let reachable = lease_branch_blob_digests(&store, &scope)?;
+                let mut authorized_set = HashSet::new();
+                let mut authorized = Vec::new();
+                for digest in parsed {
+                    if (reachable.contains(&digest) || uploaded.contains(&digest))
+                        && authorized_set.insert(digest)
+                    {
+                        authorized.push(digest);
+                    }
+                }
+                let missing_authorized = store.missing_blobs(&authorized);
+                Ok((authorized_set, missing_authorized))
+            }
+        })
+        .await?;
+
+        let still_missing: HashSet<Digest> =
+            if let Some(hydrator) = state.manager.artifact_hydrator() {
+                hydrator
+                    .hydrate_cas_blobs(&store, &missing_authorized)
+                    .await
+                    .into_iter()
+                    .collect()
+            } else {
+                missing_authorized.into_iter().collect()
+            };
+
+        parsed
+            .into_iter()
+            .filter(|d| !authorized_set.contains(d) || still_missing.contains(d))
+            .map(|d| d.to_hex())
+            .collect()
     } else {
-        missing_digests
+        let missing_digests = run_cas_blocking({
+            let store = store.clone();
+            move || Ok(store.missing_blobs(&parsed))
+        })
+        .await?;
+
+        let remaining = if let Some(hydrator) = state.manager.artifact_hydrator() {
+            hydrator.hydrate_cas_blobs(&store, &missing_digests).await
+        } else {
+            missing_digests
+        };
+        remaining.into_iter().map(|d| d.to_hex()).collect()
     };
-    let missing = remaining.into_iter().map(|d| d.to_hex()).collect();
 
     Ok(JsonResponse(CasMissingBlobsResponseJson { missing }))
 }
 
 pub(super) async fn handle_put_blob(
     State(state): State<GatewayState>,
+    Extension(principal): Extension<AuthPrincipal>,
     Path(digest_hex): Path<String>,
     req: Request,
 ) -> Result<JsonResponse<CasPutBlobResponseJson>, HttpGatewayError> {
@@ -302,6 +384,15 @@ pub(super) async fn handle_put_blob(
     })
     .await?;
 
+    if let AuthPrincipal::Lease(ref scope) = principal
+        && let Ok(mut uploaded) = state.lease_uploaded_blobs.write()
+    {
+        uploaded
+            .entry(scope.token_id.clone())
+            .or_default()
+            .insert(expected);
+    }
+
     if let Some(hydrator) = state.manager.artifact_hydrator() {
         hydrator.publish_cas_blob_async(expected, raw);
     }
@@ -319,32 +410,16 @@ pub(super) async fn handle_get_blob(
 ) -> Result<Response, HttpGatewayError> {
     let digest = parse_digest_param(&digest_hex)?;
     let store = state.manager.workspaces().store().clone();
+    let uploaded = match &principal {
+        AuthPrincipal::Lease(scope) => lease_uploaded_digests(&state, &scope.token_id),
+        _ => HashSet::new(),
+    };
     let maybe_bytes = run_cas_blocking({
         let store = store.clone();
         move || {
             if let AuthPrincipal::Lease(ref scope) = principal {
-                if !scope.allow_cas_sync {
-                    return Err(HttpGatewayError::forbidden(
-                        "lease token lacks allow_cas_sync capability",
-                    ));
-                }
-                let Some(ref raw_branch) = scope.workspace_branch else {
-                    return Err(HttpGatewayError::forbidden(
-                        "lease token is not bound to a workspace branch",
-                    ));
-                };
-                let branch = BranchName::parse(raw_branch)
-                    .map_err(|_| HttpGatewayError::forbidden("invalid lease workspace branch"))?;
-                let reachable = store
-                    .branch_head(&branch)
-                    .and_then(|head| store.get_commit(head))
-                    .and_then(|commit| store.objects().flatten_tree(commit.tree))
-                    .map(|flat| {
-                        flat.values()
-                            .any(|entry| entry.file_digest() == Some(digest))
-                    })
-                    .unwrap_or(false);
-                if !reachable {
+                let reachable = lease_branch_blob_digests(&store, scope)?;
+                if !reachable.contains(&digest) && !uploaded.contains(&digest) {
                     return Err(HttpGatewayError::forbidden(
                         "blob is not reachable from the lease workspace branch",
                     ));
@@ -405,9 +480,16 @@ pub(super) async fn handle_commit_flat_tree(
     JsonBody(body): JsonBody<CasCommitRequestJson>,
 ) -> Result<(StatusCode, JsonResponse<CasCommitResponseJson>), HttpGatewayError> {
     let branch = BranchName::parse(&body.branch).map_err(map_cas_http_error)?;
-    if let AuthPrincipal::Lease(ref scope) = principal {
-        ensure_lease_branch_access(scope, branch.as_str())?;
-    }
+    let lease_check = match &principal {
+        AuthPrincipal::Lease(scope) => {
+            ensure_lease_branch_access(scope, branch.as_str())?;
+            Some((
+                scope.clone(),
+                lease_uploaded_digests(&state, &scope.token_id),
+            ))
+        }
+        _ => None,
+    };
     let mut flat_entries = BTreeMap::new();
     for (raw_path, entry) in body.entries {
         let rel = RelPath::parse(&raw_path).map_err(map_cas_http_error)?;
@@ -426,6 +508,19 @@ pub(super) async fn handle_commit_flat_tree(
 
     let store = state.manager.workspaces().store().clone();
     let result = run_cas_blocking(move || {
+        if let Some((ref scope, ref uploaded)) = lease_check {
+            let reachable = lease_branch_blob_digests(&store, scope)?;
+            for entry in flat_entries.values() {
+                if let Some(digest) = entry.file_digest()
+                    && !reachable.contains(&digest)
+                    && !uploaded.contains(&digest)
+                {
+                    return Err(HttpGatewayError::forbidden(
+                        "commit references blob digest not reachable from lease workspace branch or uploaded by this lease",
+                    ));
+                }
+            }
+        }
         let snap = store
             .commit_flat_tree(&branch, flat_entries, &opts)
             .map_err(|err| match err {

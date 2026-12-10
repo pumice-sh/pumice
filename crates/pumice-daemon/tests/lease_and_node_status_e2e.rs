@@ -467,11 +467,16 @@ async fn lease_token_permission_matrix_and_cas_mcp_isolation() {
         Method::POST,
         "/v1/cas/missing-blobs",
         Some(full_tok),
-        Some(json!({ "digests": [upload_digest] })),
+        Some(json!({ "digests": [d_a1.to_hex(), d_secret.to_hex(), upload_digest] })),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(missing["missing"], json!([upload_digest]));
+    // `d_a1` is reachable from `pr/allowed` (not missing), whereas `d_secret` belongs to
+    // `other/secret` and MUST be reported as missing to prevent a global CAS existence oracle.
+    assert_eq!(
+        missing["missing"],
+        json!([d_secret.to_hex(), upload_digest])
+    );
 
     let (status, _, _) = send_router(
         &app,
@@ -483,6 +488,37 @@ async fn lease_token_permission_matrix_and_cas_mcp_isolation() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
+
+    // After uploading `upload_digest`, it is recognized as present for this lease while
+    // `d_secret` remains hidden.
+    let (status, missing_after_put) = send_router_json(
+        &app,
+        Method::POST,
+        "/v1/cas/missing-blobs",
+        Some(full_tok),
+        Some(json!({ "digests": [d_a1.to_hex(), d_secret.to_hex(), upload_digest] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(missing_after_put["missing"], json!([d_secret.to_hex()]));
+
+    // Digest-reference exfiltration attempt: committing another tenant's existing CAS blob
+    // onto the lease's own branch MUST be rejected with 403 Forbidden.
+    let (status, _) = send_router_json(
+        &app,
+        Method::POST,
+        "/v1/cas/commits",
+        Some(full_tok),
+        Some(json!({
+            "branch": "pr/allowed",
+            "entries": {
+                "stolen.txt": { "kind": "file", "digest": d_secret.to_hex(), "size": 18, "mode": 0o644 }
+            },
+            "message": "exfiltrate other tenant blob"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 
     let (status, _) = send_router_json(
         &app,

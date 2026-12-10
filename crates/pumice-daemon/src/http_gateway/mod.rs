@@ -18,10 +18,10 @@ mod openapi_schemas_resources;
 pub mod types;
 mod types_endpoints;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use anyhow::{Context, Result, bail};
 use axum::Router;
@@ -32,6 +32,7 @@ use axum::http::{HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
+use pumice_cas::Digest;
 use pumice_proto::v1::sandbox_service_server::SandboxService;
 use pumice_proto::v1::{
     GetCapabilitiesRequest, ListCheckpointsRequest, ListSandboxesRequest, SandboxState,
@@ -88,8 +89,10 @@ struct GatewayState {
     manager: Arc<SandboxManager>,
     auth_token_digest: Option<([u8; 32], usize)>,
     has_static_agent_token: bool,
+    require_auth: bool,
     agent_tokens: Arc<AgentTokenStore>,
     lease_tokens: Arc<LeaseTokenStore>,
+    lease_uploaded_blobs: Arc<RwLock<HashMap<String, HashSet<Digest>>>>,
     node_id: String,
     ficlone_supported: bool,
 }
@@ -102,6 +105,7 @@ impl std::fmt::Debug for GatewayState {
                 "static_agent_token_configured",
                 &self.has_static_agent_token,
             )
+            .field("require_auth", &self.require_auth)
             .finish_non_exhaustive()
     }
 }
@@ -151,7 +155,8 @@ impl HttpGatewayServer {
         let local_addr = listener
             .local_addr()
             .context("failed to query bound HTTP gateway listener address")?;
-        let state = Self::build_state(manager, auth_token, agent_token)?;
+        let require_auth = allow_remote || auth_token.is_some() || agent_token.is_some();
+        let state = Self::build_state(manager, auth_token, agent_token, require_auth)?;
         Ok(Self {
             listener,
             local_addr,
@@ -163,6 +168,7 @@ impl HttpGatewayServer {
         manager: Arc<SandboxManager>,
         auth_token: Option<String>,
         agent_token: Option<String>,
+        require_auth: bool,
     ) -> Result<GatewayState> {
         let agent_tokens = Arc::new(AgentTokenStore::new());
         let has_static_agent_token = agent_token.is_some();
@@ -179,13 +185,16 @@ impl HttpGatewayServer {
         }
         let node_id = resolve_or_persist_node_id(manager.config())?;
         let ficlone_supported = probe_ficlone_supported(manager.disks().store().root());
+        let auth_token_digest = auth_token.as_deref().map(token_digest);
         Ok(GatewayState {
             service: SandboxServiceImpl::new(Arc::clone(&manager)),
             manager,
-            auth_token_digest: auth_token.as_deref().map(token_digest),
+            auth_token_digest,
             has_static_agent_token,
+            require_auth: require_auth || auth_token_digest.is_some() || has_static_agent_token,
             agent_tokens,
             lease_tokens: Arc::new(LeaseTokenStore::new()),
+            lease_uploaded_blobs: Arc::new(RwLock::new(HashMap::new())),
             node_id,
             ficlone_supported,
         })
@@ -193,20 +202,29 @@ impl HttpGatewayServer {
 
     /// Build a standalone Axum [`Router`] for tunnel-only `pumiced` hosts with no open TCP port.
     ///
+    /// Tunnel traffic is always authenticated (fail-closed): `auth_token` must be present and
+    /// non-empty, and requests without a valid `Authorization: Bearer ...` header are rejected
+    /// with `401 Unauthorized`.
+    ///
     /// # Errors
-    /// Returns an error if agent token validation or node ID resolution fails.
+    /// Returns an error if `auth_token` is missing/empty, agent token validation fails, or node
+    /// ID resolution fails.
     pub fn tunnel_router(
         manager: Arc<SandboxManager>,
         auth_token: Option<String>,
         agent_token: Option<String>,
     ) -> Result<Router> {
+        let auth_token = auth_token
+            .filter(|t| !t.trim().is_empty())
+            .ok_or_else(|| anyhow::anyhow!("tunnel_router requires a non-empty auth_token"))?;
+        validate_http_auth_token(Some(&auth_token))?;
         validate_http_agent_token(agent_token.as_deref())?;
-        if let (Some(op), Some(ag)) = (auth_token.as_deref(), agent_token.as_deref())
-            && op == ag
+        if let Some(ag) = agent_token.as_deref()
+            && auth_token == ag
         {
             bail!("--http-agent-token must differ from --http-auth-token");
         }
-        let state = Self::build_state(manager, auth_token, agent_token)?;
+        let state = Self::build_state(manager, Some(auth_token), agent_token, true)?;
         Ok(build_router(state))
     }
 
@@ -234,18 +252,38 @@ impl HttpGatewayServer {
         build_router(self.state.clone())
     }
 
+    /// Clone the live Axum [`Router`] for reverse-tunnel dispatch, always enforcing fail-closed
+    /// bearer authentication even when the loopback HTTP listener has no `--http-auth-token`.
+    ///
+    /// # Errors
+    /// Returns an error if no operator token is configured and `fallback_auth_token` is empty.
+    pub fn tunnel_axum_router(&self, fallback_auth_token: &str) -> Result<Router> {
+        let mut state = self.state.clone();
+        state.require_auth = true;
+        if state.auth_token_digest.is_none() {
+            if fallback_auth_token.trim().is_empty() {
+                bail!("tunnel_axum_router requires a non-empty fallback auth token");
+            }
+            state.auth_token_digest = Some(token_digest(fallback_auth_token));
+        }
+        Ok(build_router(state))
+    }
+
     /// Build the configured Axum [`Router`] (useful for in-process `tower::ServiceExt` tests).
     pub fn router(manager: Arc<SandboxManager>, auth_token: Option<String>) -> Router {
         let node_id = resolve_or_persist_node_id(manager.config())
             .unwrap_or_else(|_| uuid::Uuid::new_v4().to_string());
         let ficlone_supported = probe_ficlone_supported(manager.disks().store().root());
+        let auth_token_digest = auth_token.as_deref().map(token_digest);
         let state = GatewayState {
             service: SandboxServiceImpl::new(Arc::clone(&manager)),
             manager,
-            auth_token_digest: auth_token.as_deref().map(token_digest),
+            auth_token_digest,
             has_static_agent_token: false,
+            require_auth: auth_token_digest.is_some(),
             agent_tokens: Arc::new(AgentTokenStore::new()),
             lease_tokens: Arc::new(LeaseTokenStore::new()),
+            lease_uploaded_blobs: Arc::new(RwLock::new(HashMap::new())),
             node_id,
             ficlone_supported,
         };
@@ -439,7 +477,10 @@ async fn bearer_auth_middleware(
             }
         }
         None => {
-            if state.auth_token_digest.is_some() || state.has_static_agent_token {
+            if state.require_auth
+                || state.auth_token_digest.is_some()
+                || state.has_static_agent_token
+            {
                 return HttpGatewayError::unauthenticated("missing bearer token").into_response();
             }
             AuthPrincipal::Operator

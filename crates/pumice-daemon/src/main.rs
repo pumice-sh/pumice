@@ -156,12 +156,17 @@ async fn run_daemon(config: DaemonConfig) -> anyhow::Result<()> {
     let tunnel_handle = match tunnel_config {
         Some(cfg) => {
             let app_router = match http_server.as_ref() {
-                Some(srv) => srv.axum_router(),
-                None => HttpGatewayServer::tunnel_router(
-                    Arc::clone(bound.manager()),
-                    http_auth_token,
-                    http_agent_token,
-                )?,
+                Some(srv) => srv.tunnel_axum_router(&cfg.auth_token)?,
+                None => {
+                    let tunnel_auth_token = http_auth_token
+                        .filter(|t| !t.trim().is_empty())
+                        .or_else(|| Some(cfg.auth_token.clone()));
+                    HttpGatewayServer::tunnel_router(
+                        Arc::clone(bound.manager()),
+                        tunnel_auth_token,
+                        http_agent_token,
+                    )?
+                }
             };
             let (tx, rx) = watch::channel(false);
             let task = tokio::spawn(async move {
