@@ -551,12 +551,26 @@ async fn remote_mcp_stdio_bridge_enforces_7_tools_agent_scope_and_stdout_hygiene
         "method": "tools/call",
         "params": {
             "name": "workspace_diff",
-            "arguments": { "base_branch": "main", "include_patch": true }
+            "arguments": { "base_branch": "agent/sb-1", "include_patch": true }
         }
     }))
     .await;
     let diff_resp = mcp.recv().await;
     assert_eq!(diff_resp["result"]["isError"], false);
+
+    mcp.send(&json!({
+        "jsonrpc": "2.0",
+        "id": 70,
+        "method": "tools/call",
+        "params": {
+            "name": "workspace_diff",
+            "arguments": { "base_branch": "main", "include_patch": true }
+        }
+    }))
+    .await;
+    let cross_branch_diff = mcp.recv().await;
+    assert_eq!(cross_branch_diff["id"], 70);
+    assert_eq!(cross_branch_diff["error"]["code"], -32003);
 
     mcp.send(&json!({
         "jsonrpc": "2.0",
