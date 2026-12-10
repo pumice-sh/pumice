@@ -14,6 +14,7 @@ use super::{BoxStream, SandboxServiceImpl};
 use crate::archive::{ExtractLimits, validate_guest_path};
 use crate::console_client::COPY_CHUNK_SIZE;
 use crate::sandbox::RunCommandParams;
+use crate::sandbox_io::InteractiveInput;
 
 impl SandboxServiceImpl {
     pub(super) async fn handle_copy_to_sandbox(
@@ -184,6 +185,7 @@ impl SandboxServiceImpl {
             return Err(Status::invalid_argument("sandbox_id must not be empty"));
         }
 
+        let (in_tx, in_rx) = mpsc::channel::<InteractiveInput>(32);
         let rx = self
             .manager
             .run_interactive(
@@ -195,10 +197,31 @@ impl SandboxServiceImpl {
                     timeout_ms: start.timeout_ms,
                     pty: start.pty,
                 },
-                inbound,
+                in_rx,
             )
             .await
             .map_err(map_sandbox_error)?;
+
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    biased;
+                    () = in_tx.closed() => break,
+                    item = inbound.next() => match item {
+                        Some(Ok(req)) => {
+                            if in_tx.send(InteractiveInput::Frame(req)).await.is_err() {
+                                break;
+                            }
+                        }
+                        Some(Err(_status)) => {
+                            let _ = in_tx.send(InteractiveInput::StreamError).await;
+                            break;
+                        }
+                        None => break,
+                    },
+                }
+            }
+        });
 
         Ok(Response::new(Box::pin(ReceiverStream::new(rx))))
     }
