@@ -3,13 +3,13 @@ use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine as _;
+use pumice_cas::{Digest, validate_guest_path};
 use pumice_proto::v1::{
     CopyFormat, CopyFromSandboxRequest, CopyToSandboxHeader, CopyToSandboxRequest,
     CreateCheckpointRequest, DiffWorkspaceRequest, ForkSandboxRequest, RollbackSandboxRequest,
     copy_from_sandbox_response, copy_to_sandbox_request,
 };
 use serde_json::{Value, json};
-use sha2::{Digest as _, Sha256};
 use tokio::sync::{mpsc, oneshot};
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::ReceiverStream;
@@ -45,8 +45,6 @@ pub async fn dispatch_agent_tool_call(
         bail!("unknown or disallowed tool for agent profile: {name}");
     }
 
-    let mut client = connect_uds(socket_path).await?;
-
     match name {
         "sandbox_exec" => {
             validate_object_args(
@@ -73,14 +71,16 @@ pub async fn dispatch_agent_tool_call(
                 }
             }
             let effective_default = default_max_output_bytes.min(HARD_MAX_AGENT_EXEC_OUTPUT_BYTES);
+            let mut client = connect_uds(socket_path).await?;
             run_tool_sandbox_run(&mut client, capped_args, effective_default, cancel_rx).await
         }
-        "sandbox_read_file" => run_agent_sandbox_read_file(&mut client, &args).await,
-        "sandbox_write_file" => run_agent_sandbox_write_file(&mut client, &args).await,
+        "sandbox_read_file" => run_agent_sandbox_read_file(socket_path, &args).await,
+        "sandbox_write_file" => run_agent_sandbox_write_file(socket_path, &args).await,
         "sandbox_checkpoint" => {
             validate_object_args(&args, &["sandbox_id", "name"])?;
             let sandbox_id = req_string(&args, "sandbox_id")?;
             let name = opt_string_strict(&args, "name")?.unwrap_or_default();
+            let mut client = connect_uds(socket_path).await?;
             let resp = client
                 .create_checkpoint(CreateCheckpointRequest {
                     sandbox_id,
@@ -95,6 +95,7 @@ pub async fn dispatch_agent_tool_call(
         "sandbox_rollback" => {
             validate_object_args(&args, &["sandbox_id"])?;
             let sandbox_id = req_string(&args, "sandbox_id")?;
+            let mut client = connect_uds(socket_path).await?;
             let resp = client
                 .rollback_sandbox(RollbackSandboxRequest { sandbox_id })
                 .await
@@ -106,6 +107,7 @@ pub async fn dispatch_agent_tool_call(
             validate_object_args(&args, &["checkpoint_id", "name"])?;
             let checkpoint_id = req_string(&args, "checkpoint_id")?;
             let name = opt_string_strict(&args, "name")?.unwrap_or_default();
+            let mut client = connect_uds(socket_path).await?;
             let resp = client
                 .fork_sandbox(ForkSandboxRequest {
                     checkpoint_id,
@@ -122,6 +124,8 @@ pub async fn dispatch_agent_tool_call(
             let base_ref = req_string(&args, "base_branch")?;
             let target_ref = req_string(&args, "target_branch")?;
             let include_patch = opt_bool(&args, "include_patch", false)?;
+            let max_output_bytes = default_max_output_bytes.min(HARD_MAX_AGENT_EXEC_OUTPUT_BYTES);
+            let mut client = connect_uds(socket_path).await?;
             let resp = client
                 .diff_workspace(DiffWorkspaceRequest {
                     base_ref,
@@ -133,10 +137,9 @@ pub async fn dispatch_agent_tool_call(
                 .context("DiffWorkspace RPC failed")?
                 .into_inner();
             let entries_total = resp.entries.len();
-            let (entries, entries_truncated) =
-                bound_diff_entries(&resp.entries, default_max_output_bytes);
+            let (entries, entries_truncated) = bound_diff_entries(&resp.entries, max_output_bytes);
             let (unified_patch, patch_total_bytes, patch_truncated) =
-                bound_text(&resp.unified_patch, default_max_output_bytes);
+                bound_text(&resp.unified_patch, max_output_bytes);
             Ok(json!({
                 "base_tree": resp.base_tree,
                 "target_tree": resp.target_tree,
@@ -154,19 +157,18 @@ pub async fn dispatch_agent_tool_call(
     }
 }
 
-async fn run_agent_sandbox_read_file(
-    client: &mut crate::client::RpcClient,
-    args: &Value,
-) -> Result<Value> {
+async fn run_agent_sandbox_read_file(socket_path: &Path, args: &Value) -> Result<Value> {
     validate_object_args(args, &["sandbox_id", "path", "max_bytes"])?;
     let sandbox_id = req_string(args, "sandbox_id")?;
     let path = req_string(args, "path")?;
-    validate_agent_guest_path(&path)?;
+    validate_guest_path(&path).map_err(|err| anyhow!("invalid guest `path`: {err}"))?;
     let max_bytes = match opt_u64(args, "max_bytes")? {
         Some(0) => bail!("`max_bytes` must be >= 1"),
         Some(n) => n.min(HARD_MAX_AGENT_READ_FILE_BYTES),
         None => DEFAULT_AGENT_READ_FILE_BYTES,
     };
+
+    let mut client = connect_uds(socket_path).await?;
 
     let mut stream = client
         .copy_from_sandbox(CopyFromSandboxRequest {
@@ -236,14 +238,11 @@ async fn run_agent_sandbox_read_file(
     }))
 }
 
-async fn run_agent_sandbox_write_file(
-    client: &mut crate::client::RpcClient,
-    args: &Value,
-) -> Result<Value> {
+async fn run_agent_sandbox_write_file(socket_path: &Path, args: &Value) -> Result<Value> {
     validate_object_args(args, &["sandbox_id", "path", "content"])?;
     let sandbox_id = req_string(args, "sandbox_id")?;
     let path = req_string(args, "path")?;
-    validate_agent_guest_path(&path)?;
+    validate_guest_path(&path).map_err(|err| anyhow!("invalid guest `path`: {err}"))?;
     let content = args
         .get("content")
         .and_then(Value::as_str)
@@ -254,7 +253,9 @@ async fn run_agent_sandbox_write_file(
     if total_bytes > DEFAULT_MAX_COPY_BYTES {
         bail!("`content` size {total_bytes} exceeds {DEFAULT_MAX_COPY_BYTES} byte limit");
     }
-    let sha256 = hex_lower(&Sha256::digest(&raw));
+    let sha256 = Digest::from_bytes(&raw).to_hex();
+
+    let mut client = connect_uds(socket_path).await?;
 
     let header = CopyToSandboxHeader {
         sandbox_id,
@@ -300,26 +301,4 @@ async fn run_agent_sandbox_write_file(
         "bytes_written": total_bytes.max(resp.bytes_transferred),
         "sha256": sha256,
     }))
-}
-
-fn validate_agent_guest_path(path: &str) -> Result<()> {
-    if path.is_empty() || path.contains('\0') {
-        bail!("guest `path` must be non-empty and must not contain NUL bytes");
-    }
-    if !path.starts_with('/') {
-        bail!("guest `path` `{path}` must be an absolute path starting with '/'");
-    }
-    if path.split('/').any(|seg| seg == "..") {
-        bail!("guest `path` `{path}` must not contain '..' traversal segments");
-    }
-    Ok(())
-}
-
-fn hex_lower(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        let _ = write!(&mut out, "{b:02x}");
-    }
-    out
 }

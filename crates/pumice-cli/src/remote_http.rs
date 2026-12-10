@@ -286,6 +286,9 @@ impl RemoteHttpClient {
 
     /// Send an HTTP/1.1 request to `uri`, collecting up to `max_response_bytes`.
     ///
+    /// Automatic HTTP redirect following (`301`/`302`/`303`/`307`/`308`) is intentionally disabled
+    /// so `Authorization: Bearer` headers are never forwarded to a redirect target.
+    ///
     /// # Errors
     /// Returns an error on connection failure, TLS handshake failure, timeout, HTTP protocol
     /// error, or when the response exceeds `max_response_bytes`.
@@ -745,5 +748,71 @@ mod tests {
         )
         .unwrap_err();
         assert!(blank_path_err.to_string().contains("must not be empty"));
+    }
+
+    #[tokio::test]
+    async fn does_not_follow_redirects_or_leak_bearer_token() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let target_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_addr = target_listener.local_addr().unwrap();
+        let target_hit = Arc::new(AtomicBool::new(false));
+        let target_hit_bg = Arc::clone(&target_hit);
+        let target_task = tokio::spawn(async move {
+            if let Ok((_sock, _)) = target_listener.accept().await {
+                target_hit_bg.store(true, Ordering::SeqCst);
+            }
+        });
+
+        let secret_token = "super-secret-redirect-bearer-token";
+        for (code, reason) in [
+            (301_u16, "Moved Permanently"),
+            (302_u16, "Found"),
+            (307_u16, "Temporary Redirect"),
+            (308_u16, "Permanent Redirect"),
+        ] {
+            let primary_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let primary_addr = primary_listener.local_addr().unwrap();
+            let location = format!("http://{target_addr}/steal");
+            tokio::spawn(async move {
+                for _ in 0..2 {
+                    if let Ok((mut sock, _)) = primary_listener.accept().await {
+                        let mut buf = [0u8; 1024];
+                        let _ = tokio::io::AsyncReadExt::read(&mut sock, &mut buf).await;
+                        let resp = format!(
+                            "HTTP/1.1 {code} {reason}\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                    }
+                }
+            });
+
+            let client = RemoteHttpClient::new(
+                &format!("http://{primary_addr}"),
+                Some(secret_token.to_owned()),
+            )
+            .unwrap();
+            let uri = client.resolve_endpoint("/v1/healthz").unwrap();
+            let raw = client
+                .send_raw(Method::GET, uri, None, None, 1024)
+                .await
+                .unwrap();
+            assert_eq!(raw.status.as_u16(), code);
+
+            let err = client
+                .get_json::<serde_json::Value>("/v1/healthz", 1024)
+                .await
+                .unwrap_err();
+            let err_msg = err.to_string();
+            assert!(err_msg.contains(&code.to_string()), "err={err_msg}");
+            assert!(!err_msg.contains(secret_token), "bearer token leaked");
+        }
+
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        target_task.abort();
+        assert!(
+            !target_hit.load(Ordering::SeqCst),
+            "redirect target must never be contacted"
+        );
     }
 }

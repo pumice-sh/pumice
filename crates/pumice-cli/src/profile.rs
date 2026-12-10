@@ -292,15 +292,7 @@ impl ProfileConfig {
         ca_cert: Option<PathBuf>,
         set_active: bool,
     ) -> Result<()> {
-        upsert_named_profile(
-            &mut self.profiles,
-            &mut self.active_profile,
-            name,
-            url,
-            token,
-            ca_cert,
-            set_active,
-        )
+        self.upsert_for_kind(ProfileKind::Remote, name, url, token, ca_cert, set_active)
     }
 
     /// Set the active remote profile to an existing profile `name`.
@@ -308,13 +300,7 @@ impl ProfileConfig {
     /// # Errors
     /// Returns an error if `name` is invalid or does not exist in `self.profiles`.
     pub fn set_active(&mut self, name: &str) -> Result<()> {
-        set_active_named(
-            &self.profiles,
-            &mut self.active_profile,
-            "remote",
-            "pumice remote ls",
-            name,
-        )
+        self.set_active_for_kind(ProfileKind::Remote, name)
     }
 
     /// Remove a remote profile `name`, clearing `active_profile` if it pointed to `name`.
@@ -322,7 +308,7 @@ impl ProfileConfig {
     /// # Errors
     /// Returns an error if `name` is invalid or does not exist in `self.profiles`.
     pub fn remove_profile(&mut self, name: &str) -> Result<bool> {
-        remove_named_profile(&mut self.profiles, &mut self.active_profile, "remote", name)
+        self.remove_for_kind(ProfileKind::Remote, name)
     }
 
     /// Insert or update a validated `pumice-hub` profile and optionally mark it active.
@@ -338,15 +324,7 @@ impl ProfileConfig {
         ca_cert: Option<PathBuf>,
         set_active: bool,
     ) -> Result<()> {
-        upsert_named_profile(
-            &mut self.hub_profiles,
-            &mut self.active_hub_profile,
-            name,
-            url,
-            token,
-            ca_cert,
-            set_active,
-        )
+        self.upsert_for_kind(ProfileKind::Hub, name, url, token, ca_cert, set_active)
     }
 
     /// Set the active `pumice-hub` profile to an existing profile `name`.
@@ -354,13 +332,7 @@ impl ProfileConfig {
     /// # Errors
     /// Returns an error if `name` is invalid or does not exist in `self.hub_profiles`.
     pub fn set_active_hub(&mut self, name: &str) -> Result<()> {
-        set_active_named(
-            &self.hub_profiles,
-            &mut self.active_hub_profile,
-            "hub",
-            "pumice fleet profile ls",
-            name,
-        )
+        self.set_active_for_kind(ProfileKind::Hub, name)
     }
 
     /// Remove a `pumice-hub` profile `name`, clearing `active_hub_profile` if it pointed to `name`.
@@ -368,12 +340,30 @@ impl ProfileConfig {
     /// # Errors
     /// Returns an error if `name` is invalid or does not exist in `self.hub_profiles`.
     pub fn remove_hub_profile(&mut self, name: &str) -> Result<bool> {
-        remove_named_profile(
-            &mut self.hub_profiles,
-            &mut self.active_hub_profile,
-            "hub",
-            name,
-        )
+        self.remove_for_kind(ProfileKind::Hub, name)
+    }
+
+    pub(crate) fn upsert_for_kind(
+        &mut self,
+        kind: ProfileKind,
+        name: &str,
+        url: &str,
+        token: Option<String>,
+        ca_cert: Option<PathBuf>,
+        set_active: bool,
+    ) -> Result<()> {
+        let (active, profiles) = kind.select_mut(self);
+        upsert_named_profile(profiles, active, name, url, token, ca_cert, set_active)
+    }
+
+    pub(crate) fn set_active_for_kind(&mut self, kind: ProfileKind, name: &str) -> Result<()> {
+        let (active, profiles) = kind.select_mut(self);
+        set_active_named(profiles, active, kind.label(), kind.list_command(), name)
+    }
+
+    pub(crate) fn remove_for_kind(&mut self, kind: ProfileKind, name: &str) -> Result<bool> {
+        let (active, profiles) = kind.select_mut(self);
+        remove_named_profile(profiles, active, kind.label(), name)
     }
 }
 
@@ -465,24 +455,31 @@ fn ensure_private_dir(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-#[derive(Clone, Copy)]
-enum ProfileKind {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProfileKind {
     Remote,
     Hub,
 }
 
 impl ProfileKind {
-    const fn label(self) -> &'static str {
+    pub(crate) const fn label(self) -> &'static str {
         match self {
             Self::Remote => "remote",
             Self::Hub => "hub",
         }
     }
 
-    const fn setup_hint(self) -> &'static str {
+    pub(crate) const fn setup_hint(self) -> &'static str {
         match self {
             Self::Remote => REMOTE_SETUP_HINT,
             Self::Hub => HUB_SETUP_HINT,
+        }
+    }
+
+    pub(crate) const fn list_command(self) -> &'static str {
+        match self {
+            Self::Remote => "pumice remote ls",
+            Self::Hub => "pumice fleet profile ls",
         }
     }
 
@@ -493,10 +490,23 @@ impl ProfileKind {
         }
     }
 
-    fn select(self, cfg: &ProfileConfig) -> (Option<&str>, &BTreeMap<String, RemoteProfile>) {
+    pub(crate) fn select(
+        self,
+        cfg: &ProfileConfig,
+    ) -> (Option<&str>, &BTreeMap<String, RemoteProfile>) {
         match self {
             Self::Remote => (cfg.active_profile.as_deref(), &cfg.profiles),
             Self::Hub => (cfg.active_hub_profile.as_deref(), &cfg.hub_profiles),
+        }
+    }
+
+    fn select_mut(
+        self,
+        cfg: &mut ProfileConfig,
+    ) -> (&mut Option<String>, &mut BTreeMap<String, RemoteProfile>) {
+        match self {
+            Self::Remote => (&mut cfg.active_profile, &mut cfg.profiles),
+            Self::Hub => (&mut cfg.active_hub_profile, &mut cfg.hub_profiles),
         }
     }
 }
@@ -965,5 +975,147 @@ mod tests {
         assert!(mutable.remove_hub_profile("staging").unwrap());
         assert!(mutable.active_hub_profile.is_none());
         let _ = mutable.remove_hub_profile("missing").unwrap_err();
+    }
+
+    #[test]
+    fn remote_and_hub_profiles_are_strictly_isolated() {
+        let tmp = TempDir::new().unwrap();
+        let cfg_path = tmp.path().join("config.json");
+
+        // Store only a hub profile with a hub token; remote resolution must not see it.
+        let mut hub_only = ProfileConfig::default();
+        hub_only
+            .upsert_for_kind(
+                ProfileKind::Hub,
+                "hub-only",
+                "https://hub.example:8444",
+                Some("pm_hub_only_secret".to_owned()),
+                None,
+                true,
+            )
+            .unwrap();
+        hub_only.save_to_path(&cfg_path).unwrap();
+
+        let remote_default = resolve_named_connection_with_path(
+            ProfileKind::Remote,
+            Some(&cfg_path),
+            None,
+            None,
+            None,
+            None,
+            true,
+            None,
+        )
+        .unwrap();
+        assert!(
+            remote_default.is_none(),
+            "remote default resolution must not fall back to an active hub profile"
+        );
+        let remote_named_err = resolve_named_connection_with_path(
+            ProfileKind::Remote,
+            Some(&cfg_path),
+            None,
+            None,
+            None,
+            Some("hub-only".to_owned()),
+            true,
+            None,
+        )
+        .unwrap_err();
+        assert!(remote_named_err.to_string().contains("not found"));
+
+        // Now store only a remote profile with a remote token; hub resolution must not see it.
+        let mut remote_only = ProfileConfig::default();
+        remote_only
+            .upsert_for_kind(
+                ProfileKind::Remote,
+                "remote-only",
+                "https://daemon.example:8443",
+                Some("pm_remote_only_secret".to_owned()),
+                None,
+                true,
+            )
+            .unwrap();
+        remote_only.save_to_path(&cfg_path).unwrap();
+
+        let hub_default = resolve_named_connection_with_path(
+            ProfileKind::Hub,
+            Some(&cfg_path),
+            None,
+            None,
+            None,
+            None,
+            true,
+            None,
+        )
+        .unwrap();
+        assert!(
+            hub_default.is_none(),
+            "hub default resolution must not fall back to an active remote profile"
+        );
+        let hub_named_err = resolve_named_connection_with_path(
+            ProfileKind::Hub,
+            Some(&cfg_path),
+            None,
+            None,
+            None,
+            Some("remote-only".to_owned()),
+            true,
+            None,
+        )
+        .unwrap_err();
+        assert!(hub_named_err.to_string().contains("not found"));
+
+        // When both kinds define a profile with the same name, each resolves strictly its own token.
+        let mut both = remote_only;
+        both.upsert_for_kind(
+            ProfileKind::Remote,
+            "prod",
+            "https://daemon-prod.example:8443",
+            Some("remote-prod-token".to_owned()),
+            None,
+            true,
+        )
+        .unwrap();
+        both.upsert_for_kind(
+            ProfileKind::Hub,
+            "prod",
+            "https://hub-prod.example:8444",
+            Some("hub-prod-token".to_owned()),
+            None,
+            true,
+        )
+        .unwrap();
+        both.save_to_path(&cfg_path).unwrap();
+
+        let remote_prod = resolve_named_connection_with_path(
+            ProfileKind::Remote,
+            Some(&cfg_path),
+            None,
+            None,
+            None,
+            Some("prod".to_owned()),
+            false,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(remote_prod.url, "https://daemon-prod.example:8443");
+        assert_eq!(remote_prod.token.as_deref(), Some("remote-prod-token"));
+
+        let hub_prod = resolve_named_connection_with_path(
+            ProfileKind::Hub,
+            Some(&cfg_path),
+            None,
+            None,
+            None,
+            Some("prod".to_owned()),
+            false,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(hub_prod.url, "https://hub-prod.example:8444");
+        assert_eq!(hub_prod.token.as_deref(), Some("hub-prod-token"));
     }
 }

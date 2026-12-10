@@ -663,3 +663,127 @@ fn hot_reload_mcp_schemas_and_validation() {
         let _ = parse_reload_secrets_request(&bad).unwrap_err();
     }
 }
+
+#[test]
+fn agent_profile_schemas_expose_exact_7_tools_with_zero_host_path_fields() {
+    let defs = agent_tool_definitions();
+    let tools = defs.as_array().unwrap();
+    let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names, AGENT_TOOL_NAMES);
+
+    for tool in tools {
+        assert_eq!(tool["inputSchema"]["type"], "object");
+        assert_eq!(tool["inputSchema"]["additionalProperties"], false);
+        let props = tool["inputSchema"]["properties"].as_object().unwrap();
+        for forbidden in ["host_path", "host_dir", "host_file_path", "host_env_var"] {
+            assert!(
+                !props.contains_key(forbidden),
+                "agent tool `{}` must not expose `{forbidden}`",
+                tool["name"]
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn agent_profile_dispatch_enforces_allowlist_guest_paths_and_bounds() {
+    let unused_socket = Path::new("/tmp/pumice-nonexistent-agent-validation.sock");
+
+    for disallowed in [
+        "sandbox_create",
+        "sandbox_copy_to",
+        "sandbox_copy_from",
+        "workspace_import",
+        "pumice_image_list",
+    ] {
+        let (_tx, rx) = oneshot::channel();
+        let err = dispatch_agent_tool_call(
+            unused_socket,
+            disallowed,
+            json!({}),
+            DEFAULT_MAX_OUTPUT_BYTES,
+            rx,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("disallowed tool for agent profile"),
+            "unexpected error for {disallowed}: {err}"
+        );
+    }
+
+    // Reject host_path injection on agent file and exec tools before touching UDS.
+    for (tool, args) in [
+        (
+            "sandbox_read_file",
+            json!({ "sandbox_id": "sb-1", "path": "/work/a", "host_path": "/etc/passwd" }),
+        ),
+        (
+            "sandbox_write_file",
+            json!({ "sandbox_id": "sb-1", "path": "/work/a", "content": "x", "host_path": "/tmp/x" }),
+        ),
+        (
+            "sandbox_exec",
+            json!({ "sandbox_id": "sb-1", "argv": ["true"], "host_path": "/etc" }),
+        ),
+    ] {
+        let (_tx, rx) = oneshot::channel();
+        let err = dispatch_agent_tool_call(unused_socket, tool, args, DEFAULT_MAX_OUTPUT_BYTES, rx)
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("host_path"),
+            "expected unknown key error for {tool}: {err}"
+        );
+    }
+
+    // Reject invalid guest paths (relative, NUL, parent traversal) on read/write.
+    for bad_path in ["", "relative/path", "/work/../etc/passwd", "/work/\0bad"] {
+        for (tool, args) in [
+            (
+                "sandbox_read_file",
+                json!({ "sandbox_id": "sb-1", "path": bad_path }),
+            ),
+            (
+                "sandbox_write_file",
+                json!({ "sandbox_id": "sb-1", "path": bad_path, "content": "hi" }),
+            ),
+        ] {
+            let (_tx, rx) = oneshot::channel();
+            let err =
+                dispatch_agent_tool_call(unused_socket, tool, args, DEFAULT_MAX_OUTPUT_BYTES, rx)
+                    .await
+                    .unwrap_err();
+            assert!(
+                !err.to_string().contains("connect"),
+                "expected validation failure before UDS connect for {tool} path={bad_path:?}: {err}"
+            );
+        }
+    }
+
+    // Reject zero output/read bounds before touching UDS.
+    let (_tx, rx) = oneshot::channel();
+    let err = dispatch_agent_tool_call(
+        unused_socket,
+        "sandbox_exec",
+        json!({ "sandbox_id": "sb-1", "argv": ["true"], "max_output_bytes": 0 }),
+        DEFAULT_MAX_OUTPUT_BYTES,
+        rx,
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("max_output_bytes"));
+
+    let (_tx, rx) = oneshot::channel();
+    let err = dispatch_agent_tool_call(
+        unused_socket,
+        "sandbox_read_file",
+        json!({ "sandbox_id": "sb-1", "path": "/work/a", "max_bytes": 0 }),
+        DEFAULT_MAX_OUTPUT_BYTES,
+        rx,
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("max_bytes"));
+}
