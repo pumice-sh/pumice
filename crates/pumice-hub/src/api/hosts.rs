@@ -122,6 +122,13 @@ pub(super) async fn handle_enroll_host(
             "`host_id`, `endpoint_url`, and `auth_token_ref` must not be empty",
         ));
     }
+    if (auth_token_ref.starts_with("file:") || auth_token_ref.starts_with("env:"))
+        && !principal.is_bootstrap_admin()
+    {
+        return Err(ApiError::bad_request(
+            "`file:` and `env:` auth_token_ref schemes are restricted to the bootstrap admin",
+        ));
+    }
     if let Some(tun_id) = endpoint_url.strip_prefix("tunnel://") {
         if tun_id != host_id {
             return Err(ApiError::bad_request(format!(
@@ -221,9 +228,13 @@ pub(super) async fn handle_drain_host(
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
     ensure_admin(&principal)?;
+    let org = principal.org_id().to_owned();
     let updated = state
         .store_call(move |s| {
             let current = s.get_host(&id)?;
+            if current.org_id != org {
+                return Err(crate::store::StoreError::NotFound(format!("host `{id}`")));
+            }
             let next = match current.state {
                 HostState::Enrolling | HostState::Ready => HostState::Draining,
                 HostState::Offline => HostState::DrainingOffline,
@@ -252,9 +263,13 @@ pub(super) async fn handle_undrain_host(
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
     ensure_admin(&principal)?;
+    let org = principal.org_id().to_owned();
     let updated = state
         .store_call(move |s| {
             let current = s.get_host(&id)?;
+            if current.org_id != org {
+                return Err(crate::store::StoreError::NotFound(format!("host `{id}`")));
+            }
             let next = match current.state {
                 HostState::Draining => HostState::Ready,
                 HostState::DrainingOffline => HostState::Offline,

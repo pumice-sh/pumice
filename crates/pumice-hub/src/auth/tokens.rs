@@ -113,6 +113,7 @@ pub fn authenticate_static_token(
         return Some(HubPrincipal::FleetAdmin {
             org_id: DEFAULT_ORG_ID.to_owned(),
             token_id: "bootstrap-admin".to_owned(),
+            is_bootstrap: true,
         });
     }
 
@@ -134,6 +135,7 @@ pub fn authenticate_static_token(
         ApiRole::FleetAdmin => Some(HubPrincipal::FleetAdmin {
             org_id: record.org_id,
             token_id: record.token_id,
+            is_bootstrap: false,
         }),
         ApiRole::CiRunner | ApiRole::Developer => Some(HubPrincipal::StaticToken {
             org_id: record.org_id,

@@ -7,9 +7,9 @@ use crate::store::{LeaseRecord, NewLeaseRecord, StoreError, StoreResult, now_uni
 
 use super::{SqliteFleetStore, map_sqlite_err, to_i64, to_u32, to_u64};
 
-const LEASE_COLS: &str = "lease_id, org_id, idempotency_key, state, principal_kind, repo, pr_number, \
-    host_id, sandbox_id, workspace_branch, host_token_id, access_mode, cache_mode, mem_mib, \
-    vcpu, ttl_secs, expires_at_ms, created_at_ms, updated_at_ms";
+const LEASE_COLS: &str = "lease_id, org_id, idempotency_key, state, principal_kind, owner_subject, owner_kind, \
+    repo, pr_number, host_id, sandbox_id, workspace_branch, host_token_id, access_mode, cache_mode, \
+    mem_mib, vcpu, ttl_secs, expires_at_ms, created_at_ms, updated_at_ms";
 
 fn parse_lease_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<LeaseRecord> {
     let state_str: String = row.get(3)?;
@@ -20,9 +20,9 @@ fn parse_lease_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<LeaseRecord> {
             format!("unknown LeaseState `{state_str}`").into(),
         )
     })?;
-    let access_str: String = row.get(11)?;
+    let access_str: String = row.get(13)?;
     let access_mode = AccessMode::parse(&access_str).unwrap_or(AccessMode::Hybrid);
-    let cache_str: String = row.get(12)?;
+    let cache_str: String = row.get(14)?;
     let cache_mode = CacheMode::parse(&cache_str).unwrap_or(CacheMode::Ro);
 
     Ok(LeaseRecord {
@@ -31,22 +31,24 @@ fn parse_lease_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<LeaseRecord> {
         idempotency_key: row.get(2)?,
         state,
         principal_kind: row.get(4)?,
-        repo: row.get(5)?,
+        owner_subject: row.get(5)?,
+        owner_kind: row.get(6)?,
+        repo: row.get(7)?,
         pr_number: row
-            .get::<_, Option<i64>>(6)?
+            .get::<_, Option<i64>>(8)?
             .and_then(|v| u64::try_from(v).ok()),
-        host_id: row.get(7)?,
-        sandbox_id: row.get(8)?,
-        workspace_branch: row.get(9)?,
-        host_token_id: row.get(10)?,
+        host_id: row.get(9)?,
+        sandbox_id: row.get(10)?,
+        workspace_branch: row.get(11)?,
+        host_token_id: row.get(12)?,
         access_mode,
         cache_mode,
-        mem_mib: u64::try_from(row.get::<_, i64>(13)?).unwrap_or(0),
-        vcpu: u32::try_from(row.get::<_, i64>(14)?).unwrap_or(1),
-        ttl_secs: u64::try_from(row.get::<_, i64>(15)?).unwrap_or(0),
-        expires_at_ms: u64::try_from(row.get::<_, i64>(16)?).unwrap_or(0),
-        created_at_ms: u64::try_from(row.get::<_, i64>(17)?).unwrap_or(0),
-        updated_at_ms: u64::try_from(row.get::<_, i64>(18)?).unwrap_or(0),
+        mem_mib: u64::try_from(row.get::<_, i64>(15)?).unwrap_or(0),
+        vcpu: u32::try_from(row.get::<_, i64>(16)?).unwrap_or(1),
+        ttl_secs: u64::try_from(row.get::<_, i64>(17)?).unwrap_or(0),
+        expires_at_ms: u64::try_from(row.get::<_, i64>(18)?).unwrap_or(0),
+        created_at_ms: u64::try_from(row.get::<_, i64>(19)?).unwrap_or(0),
+        updated_at_ms: u64::try_from(row.get::<_, i64>(20)?).unwrap_or(0),
     })
 }
 
@@ -59,12 +61,13 @@ pub(super) fn create_or_get_lease_with_quota(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(map_sqlite_err)?;
 
-    let find_sql =
-        format!("SELECT {LEASE_COLS} FROM leases WHERE org_id = ?1 AND idempotency_key = ?2");
+    let find_sql = format!(
+        "SELECT {LEASE_COLS} FROM leases WHERE org_id = ?1 AND owner_subject = ?2 AND idempotency_key = ?3"
+    );
     if let Some(existing) = tx
         .query_row(
             &find_sql,
-            params![req.org_id, req.idempotency_key],
+            params![req.org_id, req.owner_subject, req.idempotency_key],
             parse_lease_row,
         )
         .optional()
@@ -115,16 +118,18 @@ pub(super) fn create_or_get_lease_with_quota(
     let pr_i64 = req.pr_number.map(to_i64).transpose()?;
     tx.execute(
         "INSERT INTO leases (
-            lease_id, org_id, idempotency_key, state, principal_kind, repo, pr_number,
-            workspace_branch, access_mode, cache_mode, mem_mib, vcpu, ttl_secs,
+            lease_id, org_id, idempotency_key, state, principal_kind, owner_subject, owner_kind,
+            repo, pr_number, workspace_branch, access_mode, cache_mode, mem_mib, vcpu, ttl_secs,
             expires_at_ms, created_at_ms, updated_at_ms
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
         params![
             req.lease_id,
             req.org_id,
             req.idempotency_key,
             LeaseState::Pending.as_str(),
             req.principal_kind,
+            req.owner_subject,
+            req.owner_kind,
             req.repo,
             pr_i64,
             req.workspace_branch,

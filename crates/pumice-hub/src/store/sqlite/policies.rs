@@ -150,14 +150,16 @@ pub(super) fn list_api_tokens(
 
 pub(super) fn revoke_api_token(
     store: &SqliteFleetStore,
+    org_id: &str,
     token_id: &str,
     revoked_at_ms: u64,
 ) -> StoreResult<bool> {
     let conn = store.lock_conn()?;
     let changed = conn
         .execute(
-            "UPDATE api_tokens SET revoked_at_ms = ?1 WHERE token_id = ?2 AND revoked_at_ms IS NULL",
-            params![to_i64(revoked_at_ms)?, token_id],
+            "UPDATE api_tokens SET revoked_at_ms = ?1
+             WHERE token_id = ?2 AND org_id = ?3 AND revoked_at_ms IS NULL",
+            params![to_i64(revoked_at_ms)?, token_id, org_id],
         )
         .map_err(map_sqlite_err)?;
     Ok(changed > 0)
@@ -235,12 +237,16 @@ pub(super) fn list_oidc_policies(
     Ok(out)
 }
 
-pub(super) fn delete_oidc_policy(store: &SqliteFleetStore, policy_id: &str) -> StoreResult<bool> {
+pub(super) fn delete_oidc_policy(
+    store: &SqliteFleetStore,
+    org_id: &str,
+    policy_id: &str,
+) -> StoreResult<bool> {
     let conn = store.lock_conn()?;
     let changed = conn
         .execute(
-            "DELETE FROM oidc_policies WHERE policy_id = ?1",
-            params![policy_id],
+            "DELETE FROM oidc_policies WHERE policy_id = ?1 AND org_id = ?2",
+            params![policy_id, org_id],
         )
         .map_err(map_sqlite_err)?;
     Ok(changed > 0)

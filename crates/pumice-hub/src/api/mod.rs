@@ -486,14 +486,16 @@ async fn handle_fleet_status(
 
     let mut warm_c0_hashes = HashSet::new();
     let mut cache_keys = HashSet::new();
-    for list in artifacts.values() {
-        for a in list {
-            match a.kind {
-                ArtifactKind::WarmC0 => {
-                    warm_c0_hashes.insert(a.artifact_key.clone());
-                }
-                ArtifactKind::CacheKey => {
-                    cache_keys.insert(a.artifact_key.clone());
+    for h in &hosts {
+        if let Some(list) = artifacts.get(&h.host_id) {
+            for a in list {
+                match a.kind {
+                    ArtifactKind::WarmC0 => {
+                        warm_c0_hashes.insert(a.artifact_key.clone());
+                    }
+                    ArtifactKind::CacheKey => {
+                        cache_keys.insert(a.artifact_key.clone());
+                    }
                 }
             }
         }

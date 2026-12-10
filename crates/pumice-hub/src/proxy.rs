@@ -102,6 +102,11 @@ pub(super) async fn handle_lease_proxy(
             "lease belongs to a different organization",
         ));
     }
+    if !principal.is_admin() && lease.owner_subject != principal.owner_subject() {
+        return Err(ApiError::forbidden(
+            "lease belongs to a different principal",
+        ));
+    }
     if lease.access_mode == AccessMode::Direct {
         return Err(ApiError::forbidden(
             "lease access_mode is DIRECT; hub reverse proxy is disabled",

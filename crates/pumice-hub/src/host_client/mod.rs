@@ -95,6 +95,16 @@ pub struct HostSandboxDiskReq {
     pub cache_key: Option<String>,
 }
 
+/// Network egress policy included in [`CreateHostSandboxReq`].
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HostSandboxNetworkReq {
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_hosts: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deny_connect: bool,
+}
+
 /// Request sent to `pumiced` `POST /v1/sandboxes` or `POST /v1/checkpoints/{id}/fork`.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct CreateHostSandboxReq {
@@ -106,6 +116,8 @@ pub struct CreateHostSandboxReq {
     pub mem_size_mib: Option<u64>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub labels: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub network: Option<HostSandboxNetworkReq>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub disk: Option<HostSandboxDiskReq>,
 }
@@ -232,7 +244,7 @@ impl HostHttpClient {
             }
         };
 
-        if is_tunnel_endpoint(&host.endpoint_url) || self.tunnels.is_connected(&host.host_id) {
+        if is_tunnel_endpoint(&host.endpoint_url) {
             return self
                 .tunnels
                 .send_request(
@@ -481,7 +493,7 @@ impl HostHttpClient {
         content_type: Option<&str>,
         body: Bytes,
     ) -> Result<StreamingHttpResponse> {
-        if is_tunnel_endpoint(&host.endpoint_url) || self.tunnels.is_connected(&host.host_id) {
+        if is_tunnel_endpoint(&host.endpoint_url) {
             return self
                 .tunnels
                 .send_request_stream(

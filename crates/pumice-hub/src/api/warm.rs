@@ -332,6 +332,7 @@ async fn run_c0_warmup(
                         req.spec.arch.trim().to_owned(),
                     ),
                 ]),
+                network: None,
                 disk: None,
             },
         )
@@ -426,6 +427,7 @@ async fn run_cache_refresh(
                         "pumice.warm.cache_key".to_owned(),
                         cache.cache_key.clone(),
                     )]),
+                    network: None,
                     disk: Some(HostSandboxDiskReq {
                         disk_id: temp_disk_id.clone(),
                         mount_path: cache.mount_path.trim().to_owned(),

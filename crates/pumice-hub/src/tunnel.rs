@@ -167,8 +167,17 @@ impl TunnelRegistry {
             outbound_tx,
             pending,
         });
-        if let Ok(mut map) = self.sessions.write() {
-            map.insert(host_id, session);
+        let replaced = if let Ok(mut map) = self.sessions.write() {
+            map.insert(host_id, session)
+        } else {
+            None
+        };
+        if let Some(old_session) = replaced
+            && let Ok(mut old_pending) = old_session.pending.lock()
+        {
+            for (_, entry) in old_pending.drain() {
+                entry.fail("tunnel replaced by newer host session");
+            }
         }
         session_id
     }
@@ -444,6 +453,20 @@ pub(crate) async fn handle_host_tunnel(
             "bad_token",
         );
         return ApiError::unauthenticated("invalid host tunnel credentials").into_response();
+    }
+    if !is_tunnel_endpoint(&host.endpoint_url) {
+        HubMetrics::inc(&state.metrics().tunnels_rejected);
+        emit_audit_event(
+            "tunnel.connect",
+            "host",
+            &host.host_id,
+            "denied",
+            "not_tunnel_host",
+        );
+        return ApiError::forbidden(
+            "host is not configured for reverse tunnel (`tunnel://` endpoint required)",
+        )
+        .into_response();
     }
 
     if !header_contains_token(req.headers(), CONNECTION, "upgrade")
@@ -848,4 +871,60 @@ async fn run_hub_tunnel_session(
     HubMetrics::inc(&state.metrics().tunnels_disconnected);
     emit_audit_event("tunnel.disconnect", "host", &host.host_id, "ok", "");
     info!(host_id = %host.host_id, session_id, "host reverse tunnel disconnected");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn register_replacement_fails_pending_dispatches_instead_of_silent_eof() {
+        let registry = TunnelRegistry::new();
+        let (tx1, _rx1) = mpsc::channel(8);
+        let pending1: PendingMap = Arc::new(Mutex::new(HashMap::new()));
+        let (buf_tx, buf_rx) = oneshot::channel();
+        let (stream_tx, mut stream_rx) = mpsc::unbounded_channel();
+        {
+            let mut guard = pending1.lock().unwrap();
+            guard.insert(
+                1,
+                PendingDispatch::Buffered {
+                    tx: buf_tx,
+                    max_response_bytes: 1024,
+                    started: None,
+                },
+            );
+            guard.insert(
+                2,
+                PendingDispatch::Streaming {
+                    chunk_tx: stream_tx,
+                    bytes_received: 0,
+                    max_response_bytes: 1024,
+                },
+            );
+        }
+
+        let _s1 = registry.register("host-1".to_owned(), tx1, Arc::clone(&pending1));
+
+        let (tx2, _rx2) = mpsc::channel(8);
+        let pending2: PendingMap = Arc::new(Mutex::new(HashMap::new()));
+        let _s2 = registry.register("host-1".to_owned(), tx2, pending2);
+
+        let buf_err = buf_rx.await.unwrap().unwrap_err();
+        assert!(
+            buf_err.to_string().contains("tunnel replaced"),
+            "unexpected buffered error: {buf_err}"
+        );
+
+        let stream_item = stream_rx
+            .recv()
+            .await
+            .expect("replaced tunnel must deliver explicit stream error, not clean EOF");
+        let stream_err = stream_item.unwrap_err();
+        assert_eq!(stream_err.kind(), io::ErrorKind::BrokenPipe);
+        assert!(
+            stream_err.to_string().contains("tunnel replaced"),
+            "unexpected stream error: {stream_err}"
+        );
+    }
 }

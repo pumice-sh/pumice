@@ -157,6 +157,8 @@ pub struct LeaseRecord {
     pub idempotency_key: String,
     pub state: LeaseState,
     pub principal_kind: String,
+    pub owner_subject: String,
+    pub owner_kind: String,
     pub repo: Option<String>,
     pub pr_number: Option<u64>,
     pub host_id: Option<String>,
@@ -180,6 +182,8 @@ pub struct NewLeaseRecord {
     pub org_id: String,
     pub idempotency_key: String,
     pub principal_kind: String,
+    pub owner_subject: String,
+    pub owner_kind: String,
     pub repo: Option<String>,
     pub pr_number: Option<u64>,
     pub workspace_branch: Option<String>,
@@ -296,9 +300,14 @@ pub trait FleetStore: fmt::Debug + Send + Sync + 'static {
     fn insert_api_token(&self, token: ApiTokenRecord) -> StoreResult<()>;
     fn find_api_token_by_sha256(&self, digest: &[u8; 32]) -> StoreResult<Option<ApiTokenRecord>>;
     fn list_api_tokens(&self, org_id: Option<&str>) -> StoreResult<Vec<ApiTokenRecord>>;
-    fn revoke_api_token(&self, token_id: &str, revoked_at_ms: u64) -> StoreResult<bool>;
+    fn revoke_api_token(
+        &self,
+        org_id: &str,
+        token_id: &str,
+        revoked_at_ms: u64,
+    ) -> StoreResult<bool>;
 
     fn insert_oidc_policy(&self, policy: OidcPolicyRecord) -> StoreResult<OidcPolicyRecord>;
     fn list_oidc_policies(&self, org_id: Option<&str>) -> StoreResult<Vec<OidcPolicyRecord>>;
-    fn delete_oidc_policy(&self, policy_id: &str) -> StoreResult<bool>;
+    fn delete_oidc_policy(&self, org_id: &str, policy_id: &str) -> StoreResult<bool>;
 }

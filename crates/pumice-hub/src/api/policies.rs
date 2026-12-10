@@ -141,6 +141,10 @@ pub(super) async fn handle_create_oidc_policy(
     } else {
         body.events
     };
+    let egress_profile = body
+        .egress_profile
+        .unwrap_or_else(|| "default-pr".to_owned());
+    let _ = super::leases::resolve_egress_profile(&egress_profile)?;
     let record = OidcPolicyRecord {
         policy_id: format!("pol-{}", &Uuid::new_v4().simple().to_string()[..12]),
         org_id: principal.org_id().to_owned(),
@@ -156,9 +160,7 @@ pub(super) async fn handle_create_oidc_policy(
         ref_pattern: body.ref_pattern,
         workflow_ref_pattern: body.workflow_ref_pattern,
         target_tier: body.target_tier.trim().to_owned(),
-        egress_profile: body
-            .egress_profile
-            .unwrap_or_else(|| "default-pr".to_owned()),
+        egress_profile,
         cache_mode: body.cache_mode,
         max_concurrent_per_repo: body.max_concurrent_per_repo.max(1),
         max_concurrent_per_pr: body.max_concurrent_per_pr.max(1),
@@ -195,8 +197,9 @@ pub(super) async fn handle_delete_oidc_policy(
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
     ensure_admin(&principal)?;
+    let org = principal.org_id().to_owned();
     let deleted = state
-        .store_call(move |s| s.delete_oidc_policy(&id))
+        .store_call(move |s| s.delete_oidc_policy(&org, &id))
         .await
         .map_err(ApiError::from_store)?;
     if !deleted {
@@ -288,8 +291,9 @@ pub(super) async fn handle_revoke_api_token(
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
     ensure_admin(&principal)?;
+    let org = principal.org_id().to_owned();
     let revoked = state
-        .store_call(move |s| s.revoke_api_token(&id, now_unix_ms()))
+        .store_call(move |s| s.revoke_api_token(&org, &id, now_unix_ms()))
         .await
         .map_err(ApiError::from_store)?;
     if !revoked {

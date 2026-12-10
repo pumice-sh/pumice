@@ -59,6 +59,8 @@ CREATE TABLE IF NOT EXISTS leases (
     idempotency_key TEXT NOT NULL,
     state TEXT NOT NULL,
     principal_kind TEXT NOT NULL,
+    owner_subject TEXT NOT NULL DEFAULT '',
+    owner_kind TEXT NOT NULL DEFAULT '',
     repo TEXT,
     pr_number INTEGER,
     host_id TEXT REFERENCES hosts(host_id) ON DELETE SET NULL,
@@ -73,7 +75,7 @@ CREATE TABLE IF NOT EXISTS leases (
     expires_at_ms INTEGER NOT NULL,
     created_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL,
-    UNIQUE(org_id, idempotency_key)
+    UNIQUE(org_id, owner_subject, idempotency_key)
 );
 
 CREATE INDEX IF NOT EXISTS idx_leases_active_repo ON leases(org_id, state, repo, pr_number);
@@ -165,9 +167,47 @@ impl SqliteFleetStore {
         )
         .map_err(map_sqlite_err)?;
 
+        Self::migrate_v2_lease_ownership(&conn)?;
+
         Ok(Self {
             conn: Mutex::new(conn),
         })
+    }
+
+    fn migrate_v2_lease_ownership(conn: &Connection) -> StoreResult<()> {
+        let mut stmt = conn
+            .prepare("PRAGMA table_info(leases)")
+            .map_err(map_sqlite_err)?;
+        let cols: Vec<String> = stmt
+            .query_map([], |row| row.get::<_, String>(1))
+            .map_err(map_sqlite_err)?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(map_sqlite_err)?;
+        if !cols.iter().any(|c| c == "owner_subject") {
+            conn.execute(
+                "ALTER TABLE leases ADD COLUMN owner_subject TEXT NOT NULL DEFAULT ''",
+                [],
+            )
+            .map_err(map_sqlite_err)?;
+        }
+        if !cols.iter().any(|c| c == "owner_kind") {
+            conn.execute(
+                "ALTER TABLE leases ADD COLUMN owner_kind TEXT NOT NULL DEFAULT ''",
+                [],
+            )
+            .map_err(map_sqlite_err)?;
+        }
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_leases_org_owner_idem ON leases(org_id, owner_subject, idempotency_key)",
+            [],
+        )
+        .map_err(map_sqlite_err)?;
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_migrations (version, applied_at_ms) VALUES (?1, ?2)",
+            params![2_i64, to_i64(now_unix_ms())?],
+        )
+        .map_err(map_sqlite_err)?;
+        Ok(())
     }
 
     pub(super) fn lock_conn(&self) -> StoreResult<std::sync::MutexGuard<'_, Connection>> {
@@ -297,8 +337,13 @@ impl FleetStore for SqliteFleetStore {
         policies::list_api_tokens(self, org_id)
     }
 
-    fn revoke_api_token(&self, token_id: &str, revoked_at_ms: u64) -> StoreResult<bool> {
-        policies::revoke_api_token(self, token_id, revoked_at_ms)
+    fn revoke_api_token(
+        &self,
+        org_id: &str,
+        token_id: &str,
+        revoked_at_ms: u64,
+    ) -> StoreResult<bool> {
+        policies::revoke_api_token(self, org_id, token_id, revoked_at_ms)
     }
 
     fn insert_oidc_policy(&self, policy: OidcPolicyRecord) -> StoreResult<OidcPolicyRecord> {
@@ -309,8 +354,8 @@ impl FleetStore for SqliteFleetStore {
         policies::list_oidc_policies(self, org_id)
     }
 
-    fn delete_oidc_policy(&self, policy_id: &str) -> StoreResult<bool> {
-        policies::delete_oidc_policy(self, policy_id)
+    fn delete_oidc_policy(&self, org_id: &str, policy_id: &str) -> StoreResult<bool> {
+        policies::delete_oidc_policy(self, org_id, policy_id)
     }
 }
 
@@ -379,6 +424,8 @@ mod tests {
                 org_id: DEFAULT_ORG_ID.to_owned(),
                 idempotency_key: "gh-run-1-job-1".to_owned(),
                 principal_kind: "oidc".to_owned(),
+                owner_subject: "oidc:repo:pumice-sh/pumice:pull_request:pr:42".to_owned(),
+                owner_kind: "oidc".to_owned(),
                 repo: Some("pumice-sh/pumice".to_owned()),
                 pr_number: Some(42),
                 workspace_branch: Some("pr/42".to_owned()),
@@ -401,6 +448,8 @@ mod tests {
                 org_id: DEFAULT_ORG_ID.to_owned(),
                 idempotency_key: "gh-run-1-job-1".to_owned(),
                 principal_kind: "oidc".to_owned(),
+                owner_subject: "oidc:repo:pumice-sh/pumice:pull_request:pr:42".to_owned(),
+                owner_kind: "oidc".to_owned(),
                 repo: Some("pumice-sh/pumice".to_owned()),
                 pr_number: Some(42),
                 workspace_branch: Some("pr/42".to_owned()),
@@ -423,6 +472,8 @@ mod tests {
                 org_id: DEFAULT_ORG_ID.to_owned(),
                 idempotency_key: "gh-run-2-job-1".to_owned(),
                 principal_kind: "oidc".to_owned(),
+                owner_subject: "oidc:repo:pumice-sh/pumice:pull_request:pr:42".to_owned(),
+                owner_kind: "oidc".to_owned(),
                 repo: Some("pumice-sh/pumice".to_owned()),
                 pr_number: Some(42),
                 workspace_branch: Some("pr/42".to_owned()),
@@ -437,5 +488,105 @@ mod tests {
             })
             .unwrap_err();
         assert!(matches!(err, StoreError::QuotaExceeded(_)));
+    }
+
+    #[test]
+    fn migrates_legacy_v1_leases_table_and_scopes_idempotency_by_owner() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let db_path = dir.path().join("legacy-v1.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at_ms INTEGER NOT NULL);
+                 CREATE TABLE leases (
+                     lease_id TEXT PRIMARY KEY,
+                     org_id TEXT NOT NULL,
+                     idempotency_key TEXT NOT NULL,
+                     state TEXT NOT NULL,
+                     principal_kind TEXT NOT NULL,
+                     repo TEXT,
+                     pr_number INTEGER,
+                     host_id TEXT,
+                     sandbox_id TEXT,
+                     workspace_branch TEXT,
+                     host_token_id TEXT,
+                     access_mode TEXT NOT NULL,
+                     cache_mode TEXT NOT NULL,
+                     mem_mib INTEGER NOT NULL,
+                     vcpu INTEGER NOT NULL,
+                     ttl_secs INTEGER NOT NULL,
+                     expires_at_ms INTEGER NOT NULL,
+                     created_at_ms INTEGER NOT NULL,
+                     updated_at_ms INTEGER NOT NULL
+                 );
+                 INSERT INTO leases (
+                     lease_id, org_id, idempotency_key, state, principal_kind, access_mode,
+                     cache_mode, mem_mib, vcpu, ttl_secs, expires_at_ms, created_at_ms, updated_at_ms
+                 ) VALUES (
+                     'ls-legacy', 'default', 'k-old', 'COMPLETED', 'oidc', 'PROXY',
+                     'RO', 512, 2, 600, 1000, 1000, 1000
+                 );",
+            )
+            .unwrap();
+        }
+
+        // Open twice to prove migration is idempotent.
+        let store = SqliteFleetStore::open(&db_path).unwrap();
+        let legacy = store.get_lease("ls-legacy").unwrap();
+        assert_eq!(legacy.owner_subject, "");
+        assert_eq!(legacy.owner_kind, "");
+        drop(store);
+
+        let store2 = SqliteFleetStore::open(&db_path).unwrap();
+        assert_eq!(store2.get_lease("ls-legacy").unwrap().lease_id, "ls-legacy");
+
+        // Fresh DB allows two different owners in the same org to use the same idempotency_key.
+        let fresh = SqliteFleetStore::open_in_memory().unwrap();
+        let (a, created_a) = fresh
+            .create_or_get_lease_with_quota(NewLeaseRecord {
+                lease_id: "ls-a".to_owned(),
+                org_id: DEFAULT_ORG_ID.to_owned(),
+                idempotency_key: "shared-idem".to_owned(),
+                principal_kind: "oidc".to_owned(),
+                owner_subject: "oidc:repo:acme/app:pull_request:pr:1".to_owned(),
+                owner_kind: "oidc".to_owned(),
+                repo: Some("acme/app".to_owned()),
+                pr_number: Some(1),
+                workspace_branch: None,
+                access_mode: AccessMode::Proxy,
+                cache_mode: CacheMode::Ro,
+                mem_mib: 512,
+                vcpu: 2,
+                ttl_secs: 600,
+                expires_at_ms: now_unix_ms() + 600_000,
+                max_concurrent_per_repo: Some(4),
+                max_concurrent_per_pr: Some(2),
+            })
+            .unwrap();
+        assert!(created_a);
+
+        let (b, created_b) = fresh
+            .create_or_get_lease_with_quota(NewLeaseRecord {
+                lease_id: "ls-b".to_owned(),
+                org_id: DEFAULT_ORG_ID.to_owned(),
+                idempotency_key: "shared-idem".to_owned(),
+                principal_kind: "oidc".to_owned(),
+                owner_subject: "oidc:repo:acme/app:pull_request:pr:2".to_owned(),
+                owner_kind: "oidc".to_owned(),
+                repo: Some("acme/app".to_owned()),
+                pr_number: Some(2),
+                workspace_branch: None,
+                access_mode: AccessMode::Proxy,
+                cache_mode: CacheMode::Ro,
+                mem_mib: 512,
+                vcpu: 2,
+                ttl_secs: 600,
+                expires_at_ms: now_unix_ms() + 600_000,
+                max_concurrent_per_repo: Some(4),
+                max_concurrent_per_pr: Some(2),
+            })
+            .unwrap();
+        assert!(created_b);
+        assert_ne!(a.lease_id, b.lease_id);
     }
 }

@@ -9,7 +9,11 @@ use crate::state::{ApiRole, CacheMode};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HubPrincipal {
     /// Bootstrap admin or persisted `FleetAdmin` API token.
-    FleetAdmin { org_id: String, token_id: String },
+    FleetAdmin {
+        org_id: String,
+        token_id: String,
+        is_bootstrap: bool,
+    },
     /// Static CI or Developer API token constrained to `org_id` and `allowed_tiers`.
     StaticToken {
         org_id: String,
@@ -35,6 +39,44 @@ impl HubPrincipal {
     #[must_use]
     pub const fn is_admin(&self) -> bool {
         matches!(self, Self::FleetAdmin { .. })
+    }
+
+    /// Return `true` only when authenticated via the server's bootstrap admin token.
+    #[must_use]
+    pub const fn is_bootstrap_admin(&self) -> bool {
+        matches!(
+            self,
+            Self::FleetAdmin {
+                is_bootstrap: true,
+                ..
+            }
+        )
+    }
+
+    /// Deterministic principal identity used to scope lease ownership and idempotency keys.
+    #[must_use]
+    pub fn owner_subject(&self) -> String {
+        match self {
+            Self::FleetAdmin {
+                is_bootstrap: true, ..
+            } => "bootstrap-admin".to_owned(),
+            Self::FleetAdmin { token_id, .. } => format!("admin:{token_id}"),
+            Self::StaticToken { token_id, .. } => format!("token:{token_id}"),
+            Self::OidcWorkflow(grant) => match grant.pr_number {
+                Some(pr) => format!("oidc:{}:pr:{pr}", grant.subject),
+                None => format!("oidc:{}", grant.subject),
+            },
+        }
+    }
+
+    /// Coarse owner category persisted alongside [`Self::owner_subject`].
+    #[must_use]
+    pub const fn owner_kind(&self) -> &'static str {
+        match self {
+            Self::FleetAdmin { .. } => "admin",
+            Self::StaticToken { .. } => "api_token",
+            Self::OidcWorkflow(_) => "oidc",
+        }
     }
 
     /// Stable non-secret caller label for structured audit logs.

@@ -9,7 +9,9 @@ use tracing::warn;
 use uuid::Uuid;
 
 use crate::auth::HubPrincipal;
-use crate::host_client::{CreateHostSandboxReq, HostSandboxDiskReq, MintHostLeaseTokenReq};
+use crate::host_client::{
+    CreateHostSandboxReq, HostSandboxDiskReq, HostSandboxNetworkReq, MintHostLeaseTokenReq,
+};
 use crate::metrics::{HubMetrics, emit_audit_event};
 use crate::scheduler::{HostCandidate, PlacementRequest, select_host};
 use crate::state::{AccessMode, CacheMode, LeaseState};
@@ -98,6 +100,8 @@ pub(super) struct LeaseRecordJson {
     pub idempotency_key: String,
     pub state: LeaseState,
     pub principal_kind: String,
+    pub owner_subject: String,
+    pub owner_kind: String,
     pub repo: Option<String>,
     pub pr_number: Option<u64>,
     pub host_id: Option<String>,
@@ -121,6 +125,8 @@ impl From<LeaseRecord> for LeaseRecordJson {
             idempotency_key: r.idempotency_key,
             state: r.state,
             principal_kind: r.principal_kind,
+            owner_subject: r.owner_subject,
+            owner_kind: r.owner_kind,
             repo: r.repo,
             pr_number: r.pr_number,
             host_id: r.host_id,
@@ -141,15 +147,65 @@ impl From<LeaseRecord> for LeaseRecordJson {
 struct EffectivePolicy {
     org_id: String,
     principal_kind: String,
+    owner_subject: String,
+    owner_kind: String,
     labels: BTreeMap<String, String>,
     repo: Option<String>,
     pr_number: Option<u64>,
     cache_mode: CacheMode,
+    network: Option<HostSandboxNetworkReq>,
     vcpu: u32,
     mem_mib: u64,
     ttl_secs: u64,
     max_concurrent_per_repo: Option<u32>,
     max_concurrent_per_pr: Option<u32>,
+}
+
+/// Map a declarative OIDC `egress_profile` into a concrete `pumiced` [`HostSandboxNetworkReq`].
+///
+/// Unknown non-empty profiles are rejected fail-closed rather than silently booting unrestricted.
+pub(crate) fn resolve_egress_profile(
+    profile: &str,
+) -> Result<Option<HostSandboxNetworkReq>, ApiError> {
+    let trimmed = profile.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    match trimmed {
+        "none" | "deny-all" | "strict-pr" | "default-pr" => Ok(Some(HostSandboxNetworkReq {
+            enabled: false,
+            allowed_hosts: Vec::new(),
+            deny_connect: false,
+        })),
+        other => {
+            if let Some(rest) = other.strip_prefix("allow:") {
+                let hosts: Vec<String> = rest
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .collect();
+                if hosts.is_empty()
+                    || hosts
+                        .iter()
+                        .any(|h| h.chars().any(|c| c.is_whitespace() || c.is_control()))
+                {
+                    return Err(ApiError::bad_request(format!(
+                        "invalid `egress_profile` allowlist `{trimmed}`"
+                    )));
+                }
+                Ok(Some(HostSandboxNetworkReq {
+                    enabled: true,
+                    allowed_hosts: hosts,
+                    deny_connect: false,
+                }))
+            } else {
+                Err(ApiError::bad_request(format!(
+                    "unsupported `egress_profile` `{trimmed}` (expected `none`, `deny-all`, `strict-pr`, `default-pr`, or `allow:<host1>,<host2>`)"
+                )))
+            }
+        }
+    }
 }
 
 fn resolve_policy(
@@ -184,14 +240,20 @@ fn resolve_policy(
         ));
     }
 
+    let owner_subject = principal.owner_subject();
+    let owner_kind = principal.owner_kind().to_owned();
+
     match principal {
         HubPrincipal::FleetAdmin { org_id, .. } => Ok(EffectivePolicy {
             org_id: org_id.clone(),
             principal_kind: "fleet_admin".to_owned(),
+            owner_subject,
+            owner_kind,
             labels: req.labels.clone(),
             repo: req.repo.clone(),
             pr_number: req.pr_number,
             cache_mode: req.cache_mode.unwrap_or(CacheMode::Rw),
+            network: None,
             vcpu: req.vcpu.max(1),
             mem_mib: req.mem_mib.max(64),
             ttl_secs: req.ttl_secs.min(MAX_STATIC_LEASE_TTL_SECS),
@@ -215,10 +277,13 @@ fn resolve_policy(
             Ok(EffectivePolicy {
                 org_id: org_id.clone(),
                 principal_kind: role.as_str().to_ascii_lowercase(),
+                owner_subject,
+                owner_kind,
                 labels: req.labels.clone(),
                 repo: req.repo.clone(),
                 pr_number: req.pr_number,
                 cache_mode: req.cache_mode.unwrap_or(CacheMode::Ro),
+                network: None,
                 vcpu: req.vcpu.max(1),
                 mem_mib: req.mem_mib.max(64),
                 ttl_secs: req.ttl_secs.min(MAX_STATIC_LEASE_TTL_SECS),
@@ -227,15 +292,19 @@ fn resolve_policy(
             })
         }
         HubPrincipal::OidcWorkflow(grant) => {
+            let network = resolve_egress_profile(&grant.egress_profile)?;
             let mut labels = req.labels.clone();
             labels.insert("tier".to_owned(), grant.target_tier.clone());
             Ok(EffectivePolicy {
                 org_id: grant.org_id.clone(),
                 principal_kind: "oidc".to_owned(),
+                owner_subject,
+                owner_kind,
                 labels,
                 repo: Some(grant.repository.clone()),
                 pr_number: grant.pr_number,
                 cache_mode: grant.cache_mode,
+                network,
                 vcpu: req.vcpu.clamp(1, grant.max_vcpu.max(1)),
                 mem_mib: req.mem_mib.clamp(64, grant.max_mem_mib.max(64)),
                 ttl_secs: req
@@ -270,6 +339,8 @@ pub(super) async fn handle_create_lease(
             let org_id = policy.org_id.clone();
             let idempotency_key = body.idempotency_key.trim().to_owned();
             let principal_kind = policy.principal_kind.clone();
+            let owner_subject = policy.owner_subject.clone();
+            let owner_kind = policy.owner_kind.clone();
             let repo = policy.repo.clone();
             let pr_number = policy.pr_number;
             let branch = workspace_branch.clone();
@@ -279,6 +350,8 @@ pub(super) async fn handle_create_lease(
                     org_id,
                     idempotency_key,
                     principal_kind,
+                    owner_subject,
+                    owner_kind,
                     repo,
                     pr_number,
                     workspace_branch: branch,
@@ -466,6 +539,7 @@ pub(super) async fn handle_create_lease(
         vcpu_count: Some(policy.vcpu),
         mem_size_mib: Some(policy.mem_mib),
         labels: BTreeMap::from([("pumice.lease_id".to_owned(), placed.lease_id.clone())]),
+        network: policy.network.clone(),
         disk,
     };
     let sandbox_res = match decision.matched_checkpoint_id {
@@ -587,7 +661,13 @@ pub(super) async fn handle_list_leases(
         .store_call(move |s| s.list_leases(Some(&org)))
         .await
         .map_err(ApiError::from_store)?;
-    let out: Vec<LeaseRecordJson> = leases.into_iter().map(Into::into).collect();
+    let is_admin = principal.is_admin();
+    let owner_subject = principal.owner_subject();
+    let out: Vec<LeaseRecordJson> = leases
+        .into_iter()
+        .filter(|l| is_admin || l.owner_subject == owner_subject)
+        .map(Into::into)
+        .collect();
     Ok(JsonResp(serde_json::json!({ "leases": out })))
 }
 
@@ -603,6 +683,11 @@ pub(super) async fn handle_get_lease(
         .map_err(ApiError::from_store)?;
     if lease.org_id != org {
         return Err(ApiError::not_found("lease not found"));
+    }
+    if !principal.is_admin() && lease.owner_subject != principal.owner_subject() {
+        return Err(ApiError::forbidden(
+            "lease belongs to a different principal",
+        ));
     }
     Ok(JsonResp(LeaseRecordJson::from(lease)))
 }
@@ -622,6 +707,11 @@ pub(super) async fn handle_release_lease(
         .map_err(ApiError::from_store)?;
     if lease.org_id != org {
         return Err(ApiError::not_found("lease not found"));
+    }
+    if !principal.is_admin() && lease.owner_subject != principal.owner_subject() {
+        return Err(ApiError::forbidden(
+            "lease belongs to a different principal",
+        ));
     }
 
     if let Some(ref host_id) = lease.host_id
