@@ -8,9 +8,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{Result, bail};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
+pub(crate) use pumice_api::{
+    constant_time_digest_eq, constant_time_token_hash_eq as constant_time_hash_eq, token_digest,
+};
 use pumice_cas::BranchName;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::GatewayState;
@@ -358,40 +360,6 @@ impl AgentTokenStore {
         });
         out
     }
-}
-
-#[must_use]
-pub(crate) fn token_digest(token: &str) -> ([u8; 32], usize) {
-    (Sha256::digest(token.as_bytes()).into(), token.len())
-}
-
-#[must_use]
-pub(crate) fn constant_time_hash_eq(
-    expected_digest: &[u8; 32],
-    expected_len: usize,
-    provided_digest: &[u8; 32],
-    provided_len: usize,
-) -> bool {
-    let mut diff = 0u8;
-    for (a, b) in expected_digest.iter().zip(provided_digest.iter()) {
-        diff |= a ^ b;
-    }
-    std::hint::black_box(diff) == 0 && expected_len == provided_len
-}
-
-#[must_use]
-pub(crate) fn constant_time_digest_eq(
-    expected_digest: &[u8; 32],
-    expected_len: usize,
-    provided: &str,
-) -> bool {
-    let (provided_digest, provided_len) = token_digest(provided);
-    constant_time_hash_eq(
-        expected_digest,
-        expected_len,
-        &provided_digest,
-        provided_len,
-    )
 }
 
 pub(crate) fn system_time_to_unix_ms(time: SystemTime) -> u64 {

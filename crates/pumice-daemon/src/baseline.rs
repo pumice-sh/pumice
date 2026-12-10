@@ -15,7 +15,7 @@ use tracing::warn;
 use crate::config::ensure_private_dir;
 
 /// Label key automatically promoted into [`CheckpointRecord::warm_spec_hash`] on insert.
-pub const LABEL_WARM_SPEC_HASH: &str = "pumice.warm_spec_hash";
+pub use pumice_api::LABEL_WARM_SPEC_HASH;
 
 /// Key uniquely identifying a cached default warm baseline (`C0`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

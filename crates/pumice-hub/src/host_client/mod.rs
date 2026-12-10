@@ -4,11 +4,9 @@ mod warm;
 
 pub use warm::{HostHydrateCacheResp, HostRunCommandReq, HostRunCommandResp};
 
-use std::collections::BTreeMap;
-use std::fmt;
 use std::fs;
+use std::io;
 use std::path::Path;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -19,19 +17,19 @@ use http::{HeaderValue, Method, Request, StatusCode, Uri};
 use http_body_util::{BodyExt, Full};
 use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
-use rustls::crypto::aws_lc_rs::default_provider;
-use rustls::{ClientConfig, RootCertStore};
-use rustls_pki_types::CertificateDer;
-use rustls_pki_types::ServerName;
-use rustls_pki_types::pem::PemObject;
-use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::net::TcpStream;
-use tokio::time::timeout;
-use tokio_rustls::TlsConnector;
-
-use std::io;
+pub use pumice_api::{
+    CreateHostSandboxReq, HostSandboxDiskReq, HostSandboxNetworkReq, MintHostLeaseTokenReq,
+    MintHostLeaseTokenResp, NodeStatusResponse as DaemonNodeStatus,
+    WarmCheckpointSummary as DaemonWarmCheckpoint,
+};
+pub use pumice_http::HttpResponse as RawHttpResponse;
+use pumice_http::{
+    BoxedStream, HttpRequestOptions, build_tls_client_config_from_pem,
+    connect_stream as dial_stream, send_http1_request,
+};
+use serde::Deserialize;
 use tokio::sync::mpsc;
+use tokio::time::timeout;
 
 use crate::proxy_body::{
     StreamChunkRx, StreamProxyBody, StreamingHttpResponse, is_safe_proxy_response_header,
@@ -44,84 +42,6 @@ const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 pub(super) const MAX_CONTROL_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_PROXY_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
 
-trait AsyncStream: AsyncRead + AsyncWrite + Send + Unpin {}
-impl<T: AsyncRead + AsyncWrite + Send + Unpin> AsyncStream for T {}
-
-/// Raw upstream HTTP response returned to callers or proxy clients.
-#[derive(Debug, Clone)]
-pub struct RawHttpResponse {
-    pub status: StatusCode,
-    pub content_type: Option<String>,
-    pub body: Bytes,
-}
-
-/// Typed `GET /v1/node/status` telemetry payload from `pumiced`.
-#[derive(Debug, Clone, Deserialize)]
-pub struct DaemonNodeStatus {
-    pub node_id: String,
-    pub arch: String,
-    pub labels: BTreeMap<String, String>,
-    pub kvm_available: bool,
-    pub assets_valid: bool,
-    pub ficlone_supported: bool,
-    pub mem_total_mib: u64,
-    pub mem_available_mib: u64,
-    pub mem_reserve_mib: u64,
-    pub active_sandboxes: u64,
-    pub max_sandboxes: u32,
-    pub spare_pool_warm: u64,
-    #[serde(default)]
-    pub warm_checkpoints: Vec<DaemonWarmCheckpoint>,
-    #[serde(default)]
-    pub cache_keys: Vec<String>,
-    #[serde(default)]
-    pub artifact_store_configured: bool,
-}
-
-/// Warm checkpoint summary returned inside [`DaemonNodeStatus`].
-#[derive(Debug, Clone, Deserialize)]
-pub struct DaemonWarmCheckpoint {
-    pub checkpoint_id: String,
-    pub warm_spec_hash: String,
-}
-
-/// Persistent or cache disk attachment included in [`CreateHostSandboxReq`].
-#[derive(Debug, Clone, Default, Serialize)]
-pub struct HostSandboxDiskReq {
-    pub disk_id: String,
-    pub mount_path: String,
-    pub read_only: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cache_key: Option<String>,
-}
-
-/// Network egress policy included in [`CreateHostSandboxReq`].
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct HostSandboxNetworkReq {
-    pub enabled: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub allowed_hosts: Vec<String>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub deny_connect: bool,
-}
-
-/// Request sent to `pumiced` `POST /v1/sandboxes` or `POST /v1/checkpoints/{id}/fork`.
-#[derive(Debug, Clone, Default, Serialize)]
-pub struct CreateHostSandboxReq {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub vcpu_count: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub mem_size_mib: Option<u64>,
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub labels: BTreeMap<String, String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub network: Option<HostSandboxNetworkReq>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub disk: Option<HostSandboxDiskReq>,
-}
-
 #[derive(Debug, Deserialize)]
 struct SandboxEnvelopeResp {
     sandbox: SandboxSummaryResp,
@@ -130,36 +50,6 @@ struct SandboxEnvelopeResp {
 #[derive(Debug, Deserialize)]
 struct SandboxSummaryResp {
     id: String,
-}
-
-/// Request sent to `pumiced` `POST /v1/lease-tokens`.
-#[derive(Debug, Clone, Serialize)]
-pub struct MintHostLeaseTokenReq {
-    pub lease_id: String,
-    pub sandbox_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub workspace_branch: Option<String>,
-    pub allow_exec: bool,
-    pub allow_rollback: bool,
-    pub allow_cas_sync: bool,
-    pub allow_mcp: bool,
-    pub ttl_secs: u64,
-}
-
-/// Minted host lease token response from `pumiced` `POST /v1/lease-tokens`.
-#[derive(Clone, Deserialize)]
-pub struct MintHostLeaseTokenResp {
-    pub token_id: String,
-    pub token: String,
-}
-
-impl fmt::Debug for MintHostLeaseTokenResp {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("MintHostLeaseTokenResp")
-            .field("token_id", &self.token_id)
-            .field("token", &"[REDACTED]")
-            .finish()
-    }
 }
 
 /// Resolve a stored `auth_token_ref` (`env:VAR`, `file:/path`, or inline secret).
@@ -583,78 +473,23 @@ pub(super) async fn send_http_request(
         .path_and_query()
         .map_or("/", http::uri::PathAndQuery::as_str);
 
-    let mut builder = Request::builder()
-        .method(method)
-        .uri(path_and_query)
-        .header(HOST, authority_str.as_str())
-        .header(ACCEPT, "*/*");
-    if let Some(ct) = content_type {
-        builder = builder.header(CONTENT_TYPE, ct);
-    }
-    if let Some(tok) = bearer_token {
-        let hdr = HeaderValue::from_str(&format!("Bearer {tok}"))
-            .map_err(|_| anyhow!("bearer token contains invalid header characters"))?;
-        builder = builder.header(AUTHORIZATION, hdr);
-    }
-
-    let req = builder
-        .body(Full::new(body.unwrap_or_default()))
-        .context("build HTTP request")?;
-
     let stream = connect_stream(scheme, &host, port, ca_cert_pem, connect_timeout).await?;
-    let (mut sender, conn) = timeout(connect_timeout, http1::handshake(TokioIo::new(stream)))
-        .await
-        .map_err(|_| anyhow!("HTTP/1.1 handshake with {authority_str} timed out"))?
-        .with_context(|| format!("HTTP/1.1 handshake with {authority_str} failed"))?;
-
-    let conn_task = tokio::spawn(async move {
-        let _ = conn.await;
-    });
-
-    let fut = async {
-        let resp = sender
-            .send_request(req)
-            .await
-            .with_context(|| format!("HTTP request to {authority_str} failed"))?;
-        let status = resp.status();
-        let resp_ct = resp
-            .headers()
-            .get(CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .map(ToOwned::to_owned);
-        if let Some(declared) = resp
-            .headers()
-            .get(CONTENT_LENGTH)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.trim().parse::<usize>().ok())
-            && declared > max_response_bytes
-        {
-            bail!("upstream response length {declared} exceeds {max_response_bytes} bytes");
-        }
-
-        let mut body_stream = resp.into_body();
-        let mut collected = Vec::new();
-        while let Some(frame_res) = body_stream.frame().await {
-            let frame = frame_res.context("reading upstream response body")?;
-            if let Some(chunk) = frame.data_ref() {
-                if collected.len().saturating_add(chunk.len()) > max_response_bytes {
-                    bail!("upstream response exceeded {max_response_bytes} bytes");
-                }
-                collected.extend_from_slice(chunk);
-            }
-        }
-        Ok(RawHttpResponse {
-            status,
-            content_type: resp_ct,
-            body: Bytes::from(collected),
-        })
-    };
-
-    let res = timeout(request_timeout, fut)
-        .await
-        .map_err(|_| anyhow!("HTTP request to {authority_str} timed out"))?;
-    conn_task.abort();
-    res
+    send_http1_request(
+        stream,
+        HttpRequestOptions {
+            method,
+            authority: &authority_str,
+            path_and_query,
+            accept: "*/*",
+            content_type,
+            bearer_token,
+            body,
+            connect_timeout,
+            request_timeout,
+            max_response_bytes,
+        },
+    )
+    .await
 }
 
 #[expect(
@@ -819,51 +654,14 @@ async fn connect_stream(
     port: u16,
     ca_cert_pem: Option<&str>,
     connect_timeout: Duration,
-) -> Result<Pin<Box<dyn AsyncStream>>> {
-    let tcp = timeout(connect_timeout, TcpStream::connect((host, port)))
-        .await
-        .map_err(|_| anyhow!("TCP connect to {host}:{port} timed out"))?
-        .with_context(|| format!("TCP connect to {host}:{port} failed"))?;
-
-    if scheme == "https" {
-        let tls_cfg = build_tls_config(ca_cert_pem)?;
-        let server_name = ServerName::try_from(host.to_owned())
-            .map_err(|_| anyhow!("invalid TLS server name `{host}`"))?;
-        let connector = TlsConnector::from(tls_cfg);
-        let tls = timeout(connect_timeout, connector.connect(server_name, tcp))
-            .await
-            .map_err(|_| anyhow!("TLS handshake with {host}:{port} timed out"))?
-            .with_context(|| format!("TLS handshake with {host}:{port} failed"))?;
-        Ok(Box::pin(tls))
+) -> Result<BoxedStream> {
+    let use_tls = scheme == "https";
+    let tls_cfg = if use_tls {
+        Some(build_tls_client_config_from_pem(ca_cert_pem, true)?)
     } else {
-        Ok(Box::pin(tcp))
-    }
-}
-
-fn build_tls_config(ca_cert_pem: Option<&str>) -> Result<Arc<ClientConfig>> {
-    let mut root_store = RootCertStore::empty();
-    root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    if let Some(pem_str) = ca_cert_pem {
-        let mut count = 0_usize;
-        for item in CertificateDer::pem_slice_iter(pem_str.as_bytes()) {
-            let cert = item.context("invalid PEM certificate in host ca_cert_pem")?;
-            root_store
-                .add(cert)
-                .map_err(|e| anyhow!("invalid X.509 CA cert: {e}"))?;
-            count += 1;
-        }
-        if count == 0 {
-            bail!("host ca_cert_pem contained no CERTIFICATE PEM blocks");
-        }
-    }
-    let provider = Arc::new(default_provider());
-    let mut cfg = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|e| anyhow!("init TLS versions: {e}"))?
-        .with_root_certificates(root_store)
-        .with_no_client_auth();
-    cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
-    Ok(Arc::new(cfg))
+        None
+    };
+    dial_stream(host, port, use_tls, tls_cfg, connect_timeout).await
 }
 
 #[cfg(test)]

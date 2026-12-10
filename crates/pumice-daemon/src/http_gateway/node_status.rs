@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -6,10 +6,13 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use axum::extract::State;
+pub use pumice_api::{
+    NodeStatusResponse as NodeStatusResponseJson,
+    WarmCheckpointSummary as WarmCheckpointSummaryJson,
+};
 use pumice_disk::{CloneMethod, OverwritePolicy, clone_image};
 use pumice_proto::v1::sandbox_service_server::SandboxService;
 use pumice_proto::v1::{ListSandboxesRequest, SandboxState};
-use serde::{Deserialize, Serialize};
 use tonic::Request as TonicRequest;
 use uuid::Uuid;
 
@@ -20,34 +23,6 @@ use super::GatewayState;
 use super::types::{HttpGatewayError, JsonResponse};
 
 const NODE_ID_FILE: &str = "node_id";
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct WarmCheckpointSummaryJson {
-    pub checkpoint_id: String,
-    pub warm_spec_hash: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct NodeStatusResponseJson {
-    pub node_id: String,
-    pub daemon_version: String,
-    pub arch: String,
-    pub labels: BTreeMap<String, String>,
-    pub kvm_available: bool,
-    pub assets_valid: bool,
-    pub rootfs_fs_mode: String,
-    pub ficlone_supported: bool,
-    pub mem_total_mib: u64,
-    pub mem_available_mib: u64,
-    pub mem_reserve_mib: u64,
-    pub active_sandboxes: u64,
-    pub max_sandboxes: u32,
-    pub spare_pool_warm: u64,
-    pub warm_checkpoints: Vec<WarmCheckpointSummaryJson>,
-    pub cache_keys: Vec<String>,
-    #[serde(default)]
-    pub artifact_store_configured: bool,
-}
 
 pub(super) fn resolve_or_persist_node_id(config: &DaemonConfig) -> Result<String> {
     if let Some(ref explicit) = config.node_id {

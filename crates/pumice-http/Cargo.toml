@@ -1,0 +1,31 @@
+[package]
+name = "pumice-http"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Shared lightweight HTTP/1.1 + rustls transport utilities for Pumice."
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+keywords = ["http", "tls", "rustls", "pumice"]
+categories = ["network-programming"]
+
+[dependencies]
+anyhow.workspace = true
+bytes.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["client", "http1"] }
+hyper-util.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
+tokio = { workspace = true, features = ["io-util", "net", "rt", "time"] }
+tokio-rustls.workspace = true
+webpki-roots.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

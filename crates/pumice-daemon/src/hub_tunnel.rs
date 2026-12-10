@@ -2,7 +2,6 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -18,20 +17,14 @@ use http::{HeaderName, HeaderValue, Method, Request, StatusCode, Uri};
 use http_body_util::{BodyExt, Empty};
 use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
+use pumice_http::{BoxedStream, build_tls_client_config_from_pem, connect_stream as dial_stream};
 use pumice_tunnel::{
     MAX_TUNNEL_BODY_BYTES, MAX_TUNNEL_STREAM_CHUNK_BYTES, TunnelMessage, TunnelResponseMeta,
     WsOpcode, compute_ws_accept, decode_message, encode_message, generate_ws_key, read_ws_frame,
     write_ws_frame,
 };
-use rustls::crypto::aws_lc_rs::default_provider;
-use rustls::{ClientConfig, RootCertStore};
-use rustls_pki_types::pem::PemObject;
-use rustls_pki_types::{CertificateDer, ServerName};
-use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::net::TcpStream;
 use tokio::sync::{Semaphore, mpsc, oneshot, watch};
 use tokio::time::timeout;
-use tokio_rustls::TlsConnector;
 use tower::ServiceExt;
 use tracing::{debug, info, warn};
 
@@ -42,9 +35,6 @@ const DEFAULT_MAX_BACKOFF: Duration = Duration::from_secs(30);
 const DEFAULT_MAX_CONCURRENT_REQUESTS: usize = 64;
 const OUTBOUND_QUEUE_DEPTH: usize = 256;
 const MAX_TUNNEL_WS_PAYLOAD: usize = MAX_TUNNEL_BODY_BYTES + 512 * 1024;
-
-trait TunnelStream: AsyncRead + AsyncWrite + Send + Unpin {}
-impl<T: AsyncRead + AsyncWrite + Send + Unpin> TunnelStream for T {}
 
 /// Explicit lifecycle state of the `pumiced` -> `pumice-hub` reverse tunnel agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -174,35 +164,7 @@ fn emit_state(tx: &Option<watch::Sender<TunnelConnState>>, state: TunnelConnStat
     }
 }
 
-fn build_tls_connector(ca_cert_pem: Option<&str>) -> Result<TlsConnector> {
-    let mut roots = RootCertStore::empty();
-    if let Some(pem) = ca_cert_pem {
-        let mut found = false;
-        for cert_res in CertificateDer::pem_slice_iter(pem.as_bytes()) {
-            let cert = cert_res.context("invalid PEM certificate in hub CA cert")?;
-            roots
-                .add(cert)
-                .context("failed adding hub CA certificate")?;
-            found = true;
-        }
-        if !found {
-            bail!("hub CA cert PEM contained no valid certificates");
-        }
-    } else {
-        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    }
-    let tls_cfg = ClientConfig::builder_with_provider(Arc::new(default_provider()))
-        .with_safe_default_protocol_versions()
-        .context("select TLS protocol versions")?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    Ok(TlsConnector::from(Arc::new(tls_cfg)))
-}
-
-async fn connect_stream(
-    url_str: &str,
-    ca_cert_pem: Option<&str>,
-) -> Result<(Pin<Box<dyn TunnelStream>>, Uri)> {
+async fn connect_stream(url_str: &str, ca_cert_pem: Option<&str>) -> Result<(BoxedStream, Uri)> {
     let uri: Uri = url_str.parse().context("invalid --hub-tunnel-url URI")?;
     let scheme = uri
         .scheme_str()
@@ -217,24 +179,13 @@ async fn connect_stream(
         other => bail!("unsupported hub tunnel scheme `{other}`"),
     };
     let port = uri.port_u16().unwrap_or(if use_tls { 443 } else { 80 });
-
-    let tcp = timeout(CONNECT_TIMEOUT, TcpStream::connect((host.as_str(), port)))
-        .await
-        .with_context(|| format!("timed out connecting to hub {host}:{port}"))?
-        .with_context(|| format!("failed connecting to hub {host}:{port}"))?;
-
-    if use_tls {
-        let connector = build_tls_connector(ca_cert_pem)?;
-        let server_name =
-            ServerName::try_from(host).context("invalid TLS SNI server name for hub")?;
-        let tls = timeout(CONNECT_TIMEOUT, connector.connect(server_name, tcp))
-            .await
-            .context("hub TLS handshake timed out")?
-            .context("hub TLS handshake failed")?;
-        Ok((Box::pin(tls), uri))
+    let tls_config = if use_tls {
+        Some(build_tls_client_config_from_pem(ca_cert_pem, false)?)
     } else {
-        Ok((Box::pin(tcp), uri))
-    }
+        None
+    };
+    let stream = dial_stream(&host, port, use_tls, tls_config, CONNECT_TIMEOUT).await?;
+    Ok((stream, uri))
 }
 
 async fn connect_and_serve(

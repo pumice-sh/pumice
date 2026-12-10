@@ -2,6 +2,8 @@
 # `crates/*` holds Pumice crates; `src/*` holds upstream Firecracker derivative crates.
 members = ["crates/*", "src/*"]
 default-members = [
+    "crates/pumice-api",
+    "crates/pumice-http",
     "crates/pumice-vmm",
     "crates/pumice-daemon",
     "crates/pumice-cli",
@@ -26,9 +28,11 @@ homepage = "https://pumice.sh"
 repository = "https://github.com/pumice-sh/pumice"
 
 [workspace.dependencies]
+pumice-api = { version = "0.8.0", path = "crates/pumice-api" }
 pumice-cas = { version = "0.8.0", path = "crates/pumice-cas" }
 pumice-daemon = { version = "0.8.0", path = "crates/pumice-daemon" }
 pumice-disk = { version = "0.8.0", path = "crates/pumice-disk" }
+pumice-http = { version = "0.8.0", path = "crates/pumice-http" }
 pumice-hub = { version = "0.8.0", path = "crates/pumice-hub" }
 pumice-proto = { version = "0.8.0", path = "crates/pumice-proto", default-features = false }
 pumice-proxy = { version = "0.8.0", path = "crates/pumice-proxy" }

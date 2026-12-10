@@ -14,7 +14,9 @@ use super::auth::{ScopedTokenStore, TokenScope, system_time_to_unix_ms};
 use super::types::{DeletedResponseJson, HttpGatewayError, JsonBody, JsonResponse};
 
 /// Default TTL (15 minutes) used when `POST /v1/lease-tokens` omits `ttl_secs`.
-pub const DEFAULT_LEASE_TOKEN_TTL_SECS: u64 = 900;
+pub use pumice_api::DEFAULT_LEASE_TOKEN_TTL_SECS;
+/// Request payload for `POST /v1/lease-tokens`.
+pub use pumice_api::MintHostLeaseTokenReq as MintLeaseTokenRequestJson;
 /// Hard ceiling (2 hours) for lease bearer token lifetime.
 pub const MAX_LEASE_TOKEN_TTL_SECS: u64 = 7200;
 
@@ -203,29 +205,6 @@ fn normalize_required_id(raw: &str, field: &str) -> Result<String> {
         bail!("{field} contains forbidden path characters");
     }
     Ok(trimmed.to_owned())
-}
-
-const fn default_lease_ttl_secs() -> u64 {
-    DEFAULT_LEASE_TOKEN_TTL_SECS
-}
-
-/// Request payload for `POST /v1/lease-tokens`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MintLeaseTokenRequestJson {
-    pub lease_id: String,
-    pub sandbox_id: String,
-    #[serde(default)]
-    pub workspace_branch: Option<String>,
-    #[serde(default)]
-    pub allow_exec: bool,
-    #[serde(default)]
-    pub allow_rollback: bool,
-    #[serde(default)]
-    pub allow_cas_sync: bool,
-    #[serde(default)]
-    pub allow_mcp: bool,
-    #[serde(default = "default_lease_ttl_secs")]
-    pub ttl_secs: u64,
 }
 
 /// Response payload for `POST /v1/lease-tokens` (includes raw token once at mint time).

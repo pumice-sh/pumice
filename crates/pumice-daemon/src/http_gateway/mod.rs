@@ -506,21 +506,75 @@ async fn bearer_auth_middleware(
     next.run(req).await
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LeaseRoute<'a> {
+    GetSandbox { id: &'a str },
+    SandboxExec { id: &'a str },
+    SandboxRollback { id: &'a str },
+    CasSync,
+    Mcp,
+}
+
+impl<'a> LeaseRoute<'a> {
+    fn parse(method: &Method, path: &'a str) -> Option<Self> {
+        let rest = path.strip_prefix('/').unwrap_or(path);
+        if rest == "mcp" && *method == Method::POST {
+            return Some(Self::Mcp);
+        }
+        let v1 = rest.strip_prefix("v1/")?;
+        if let Some(sb) = v1.strip_prefix("sandboxes/") {
+            return Self::parse_sandbox_route(method, sb);
+        }
+        if let Some(cas) = v1.strip_prefix("cas/") {
+            return Self::parse_cas_route(method, cas);
+        }
+        None
+    }
+
+    fn parse_sandbox_route(method: &Method, rest: &'a str) -> Option<Self> {
+        let (id, tail) = match rest.split_once('/') {
+            Some((id, tail)) => (id, Some(tail)),
+            None => (rest, None),
+        };
+        match (method, tail) {
+            (&Method::GET, None) => Some(Self::GetSandbox { id }),
+            (&Method::POST, Some("run" | "run/stream"))
+            | (&Method::GET | &Method::PUT, Some("files")) => Some(Self::SandboxExec { id }),
+            (&Method::POST, Some("rollback")) => Some(Self::SandboxRollback { id }),
+            _ => None,
+        }
+    }
+
+    fn parse_cas_route(method: &Method, rest: &'a str) -> Option<Self> {
+        match (method, rest) {
+            (&Method::POST, "missing-blobs" | "commits" | "export-delta") => Some(Self::CasSync),
+            (&Method::GET | &Method::PUT, _) => {
+                let blob = rest.strip_prefix("blobs/")?;
+                (!blob.contains('/')).then_some(Self::CasSync)
+            }
+            _ => None,
+        }
+    }
+}
+
 fn lease_route_allowed(
     method: &Method,
     path: &str,
     scope: &LeaseTokenScope,
 ) -> std::result::Result<(), &'static str> {
-    let trimmed = path.strip_prefix('/').unwrap_or(path);
-    let segments: Vec<&str> = trimmed.split('/').collect();
+    let route = LeaseRoute::parse(method, path)
+        .ok_or("lease token is not permitted to access this endpoint")?;
 
-    match (method, segments.as_slice()) {
-        (&Method::GET, ["v1", "sandboxes", id]) if *id == scope.sandbox_id => Ok(()),
-        (&Method::POST, ["v1", "sandboxes", id, "run"])
-        | (&Method::POST, ["v1", "sandboxes", id, "run", "stream"])
-        | (&Method::GET, ["v1", "sandboxes", id, "files"])
-        | (&Method::PUT, ["v1", "sandboxes", id, "files"]) => {
-            if *id != scope.sandbox_id {
+    match route {
+        LeaseRoute::GetSandbox { id } => {
+            if id == scope.sandbox_id {
+                Ok(())
+            } else {
+                Err("lease token is bound to a different sandbox_id")
+            }
+        }
+        LeaseRoute::SandboxExec { id } => {
+            if id != scope.sandbox_id {
                 Err("lease token is bound to a different sandbox_id")
             } else if !scope.allow_exec {
                 Err("lease token lacks allow_exec capability")
@@ -528,8 +582,8 @@ fn lease_route_allowed(
                 Ok(())
             }
         }
-        (&Method::POST, ["v1", "sandboxes", id, "rollback"]) => {
-            if *id != scope.sandbox_id {
+        LeaseRoute::SandboxRollback { id } => {
+            if id != scope.sandbox_id {
                 Err("lease token is bound to a different sandbox_id")
             } else if !scope.allow_rollback {
                 Err("lease token lacks allow_rollback capability")
@@ -537,27 +591,20 @@ fn lease_route_allowed(
                 Ok(())
             }
         }
-        (&Method::POST, ["v1", "cas", "missing-blobs"])
-        | (&Method::PUT | &Method::GET, ["v1", "cas", "blobs", _])
-        | (&Method::POST, ["v1", "cas", "commits"])
-        | (&Method::POST, ["v1", "cas", "export-delta"]) => {
-            if !scope.allow_cas_sync || scope.workspace_branch.is_none() {
-                Err("lease token lacks allow_cas_sync capability")
-            } else {
+        LeaseRoute::CasSync => {
+            if scope.allow_cas_sync && scope.workspace_branch.is_some() {
                 Ok(())
+            } else {
+                Err("lease token lacks allow_cas_sync capability")
             }
         }
-        (&Method::POST, ["mcp"]) => {
+        LeaseRoute::Mcp => {
             if scope.allow_mcp {
                 Ok(())
             } else {
                 Err("lease token lacks allow_mcp capability")
             }
         }
-        (&Method::GET, ["v1", "sandboxes", _]) => {
-            Err("lease token is bound to a different sandbox_id")
-        }
-        _ => Err("lease token is not permitted to access this endpoint"),
     }
 }
 
@@ -738,5 +785,106 @@ mod tests {
             assert_eq!(err.status, expected_http);
             assert_eq!(err.code, expected_code);
         }
+    }
+
+    #[test]
+    fn lease_route_allowed_enforces_sandbox_and_capabilities() {
+        let mut scope = LeaseTokenScope {
+            token_id: "lstok-1".to_owned(),
+            lease_id: "lease-1".to_owned(),
+            sandbox_id: "sb-1".to_owned(),
+            workspace_branch: Some("pr/1".to_owned()),
+            allow_exec: true,
+            allow_rollback: true,
+            allow_cas_sync: true,
+            allow_mcp: true,
+            expires_at: std::time::SystemTime::now(),
+        };
+
+        assert_eq!(
+            lease_route_allowed(&Method::GET, "/v1/sandboxes/sb-1", &scope),
+            Ok(())
+        );
+        assert_eq!(
+            lease_route_allowed(&Method::GET, "/v1/sandboxes/sb-2", &scope),
+            Err("lease token is bound to a different sandbox_id")
+        );
+        assert_eq!(
+            lease_route_allowed(&Method::POST, "/v1/sandboxes/sb-1/run", &scope),
+            Ok(())
+        );
+        assert_eq!(
+            lease_route_allowed(&Method::POST, "/v1/sandboxes/sb-1/run/stream", &scope),
+            Ok(())
+        );
+        assert_eq!(
+            lease_route_allowed(&Method::GET, "/v1/sandboxes/sb-1/files", &scope),
+            Ok(())
+        );
+        assert_eq!(
+            lease_route_allowed(&Method::PUT, "/v1/sandboxes/sb-1/files", &scope),
+            Ok(())
+        );
+        assert_eq!(
+            lease_route_allowed(&Method::POST, "/v1/sandboxes/sb-1/rollback", &scope),
+            Ok(())
+        );
+        assert_eq!(
+            lease_route_allowed(&Method::POST, "/v1/cas/missing-blobs", &scope),
+            Ok(())
+        );
+        assert_eq!(
+            lease_route_allowed(&Method::GET, "/v1/cas/blobs/abc", &scope),
+            Ok(())
+        );
+        assert_eq!(
+            lease_route_allowed(&Method::PUT, "/v1/cas/blobs/abc", &scope),
+            Ok(())
+        );
+        assert_eq!(
+            lease_route_allowed(&Method::POST, "/v1/cas/commits", &scope),
+            Ok(())
+        );
+        assert_eq!(
+            lease_route_allowed(&Method::POST, "/v1/cas/export-delta", &scope),
+            Ok(())
+        );
+        assert_eq!(lease_route_allowed(&Method::POST, "/mcp", &scope), Ok(()));
+
+        // Disallowed endpoints / extra path segments
+        assert_eq!(
+            lease_route_allowed(&Method::GET, "/v1/cas/blobs/a/b", &scope),
+            Err("lease token is not permitted to access this endpoint")
+        );
+        assert_eq!(
+            lease_route_allowed(&Method::DELETE, "/v1/sandboxes/sb-1", &scope),
+            Err("lease token is not permitted to access this endpoint")
+        );
+        assert_eq!(
+            lease_route_allowed(&Method::GET, "/mcp", &scope),
+            Err("lease token is not permitted to access this endpoint")
+        );
+
+        // Capability gates
+        scope.allow_exec = false;
+        assert_eq!(
+            lease_route_allowed(&Method::POST, "/v1/sandboxes/sb-1/run", &scope),
+            Err("lease token lacks allow_exec capability")
+        );
+        scope.allow_rollback = false;
+        assert_eq!(
+            lease_route_allowed(&Method::POST, "/v1/sandboxes/sb-1/rollback", &scope),
+            Err("lease token lacks allow_rollback capability")
+        );
+        scope.allow_mcp = false;
+        assert_eq!(
+            lease_route_allowed(&Method::POST, "/mcp", &scope),
+            Err("lease token lacks allow_mcp capability")
+        );
+        scope.workspace_branch = None;
+        assert_eq!(
+            lease_route_allowed(&Method::POST, "/v1/cas/commits", &scope),
+            Err("lease token lacks allow_cas_sync capability")
+        );
     }
 }

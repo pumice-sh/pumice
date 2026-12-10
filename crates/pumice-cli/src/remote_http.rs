@@ -6,27 +6,19 @@
 
 use std::fmt;
 use std::net::IpAddr;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use bytes::Bytes;
-use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HOST};
-use http::{HeaderValue, Method, Request, StatusCode, Uri};
-use http_body_util::{BodyExt, Full};
-use hyper::client::conn::http1;
-use hyper_util::rt::TokioIo;
-use rustls::crypto::aws_lc_rs::default_provider;
-use rustls::{ClientConfig, RootCertStore};
-use rustls_pki_types::pem::PemObject as _;
-use rustls_pki_types::{CertificateDer, ServerName};
+use http::{HeaderValue, Method, StatusCode, Uri};
+use pumice_http::{
+    HttpRequestOptions, build_tls_client_config, connect_stream, send_http1_request,
+};
+use rustls::ClientConfig;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::net::TcpStream;
-use tokio::time::timeout;
-use tokio_rustls::TlsConnector;
 
 /// Default TCP + TLS handshake timeout for remote gateway requests.
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -39,9 +31,6 @@ pub const DEFAULT_MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
 
 /// Maximum HTTP response body size for `POST /v1/cas/export-delta` (128 MiB for base64 bundles).
 pub const EXPORT_DELTA_MAX_RESPONSE_BYTES: usize = 128 * 1024 * 1024;
-
-trait AsyncStream: AsyncRead + AsyncWrite + Unpin + Send {}
-impl<T: AsyncRead + AsyncWrite + Unpin + Send> AsyncStream for T {}
 
 /// Raw HTTP response returned by [`RemoteHttpClient::send_raw`].
 #[derive(Debug, Clone)]
@@ -303,85 +292,35 @@ impl RemoteHttpClient {
         let path_and_query = uri
             .path_and_query()
             .map_or("/", http::uri::PathAndQuery::as_str);
-
-        let mut builder = Request::builder()
-            .method(method)
-            .uri(path_and_query)
-            .header(HOST, self.authority.as_str())
-            .header(ACCEPT, "application/json");
-
-        if let Some(ct) = content_type {
-            builder = builder.header(CONTENT_TYPE, ct);
-        }
-        if let Some(ref token) = self.token {
-            let auth_header = HeaderValue::from_str(&format!("Bearer {token}"))
-                .map_err(|_| anyhow!("bearer token contains invalid HTTP header characters"))?;
-            builder = builder.header(AUTHORIZATION, auth_header);
-        }
-
-        let req_body = Full::new(body.unwrap_or_default());
-        let req = builder
-            .body(req_body)
-            .context("failed to construct HTTP request")?;
-
-        let stream = self.connect_stream().await?;
-        let (mut sender, conn) =
-            timeout(self.connect_timeout, http1::handshake(TokioIo::new(stream)))
-                .await
-                .map_err(|_| anyhow!("HTTP/1.1 handshake with {} timed out", self.authority))?
-                .with_context(|| format!("HTTP/1.1 handshake with {} failed", self.authority))?;
-
-        let conn_task = tokio::spawn(async move {
-            let _ = conn.await;
-        });
-
-        let response_fut = async {
-            let resp = sender
-                .send_request(req)
-                .await
-                .with_context(|| format!("HTTP request to {} failed", self.authority))?;
-
-            let status = resp.status();
-            if let Some(declared_len) = resp
-                .headers()
-                .get(http::header::CONTENT_LENGTH)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|s| s.trim().parse::<usize>().ok())
-                && declared_len > max_response_bytes
-            {
-                bail!(
-                    "remote response Content-Length ({declared_len} bytes) exceeds {max_response_bytes} byte limit"
-                );
-            }
-
-            let mut body_stream = resp.into_body();
-            let mut collected = Vec::new();
-            while let Some(frame_res) = body_stream.frame().await {
-                let frame = frame_res.context("failed reading HTTP response body")?;
-                if let Some(chunk) = frame.data_ref() {
-                    let next_len = collected
-                        .len()
-                        .checked_add(chunk.len())
-                        .ok_or_else(|| anyhow!("remote response size overflowed usize"))?;
-                    if next_len > max_response_bytes {
-                        bail!("remote response body exceeds {max_response_bytes} byte limit");
-                    }
-                    collected.extend_from_slice(chunk);
-                }
-            }
-
-            Ok(HttpResponse {
-                status,
-                body: Bytes::from(collected),
-            })
-        };
-
-        let result = timeout(self.request_timeout, response_fut)
-            .await
-            .map_err(|_| anyhow!("HTTP request to {} timed out", self.authority))?;
-
-        conn_task.abort();
-        result
+        let use_tls = self.scheme == "https";
+        let stream = connect_stream(
+            &self.host,
+            self.port,
+            use_tls,
+            use_tls.then(|| Arc::clone(&self.tls_config)),
+            self.connect_timeout,
+        )
+        .await?;
+        let resp = send_http1_request(
+            stream,
+            HttpRequestOptions {
+                method,
+                authority: &self.authority,
+                path_and_query,
+                accept: "application/json",
+                content_type,
+                bearer_token: self.token.as_deref(),
+                body,
+                connect_timeout: self.connect_timeout,
+                request_timeout: self.request_timeout,
+                max_response_bytes,
+            },
+        )
+        .await?;
+        Ok(HttpResponse {
+            status: resp.status,
+            body: resp.body,
+        })
     }
 
     /// Send a `GET` request to `endpoint` and deserialize the 2xx JSON response.
@@ -484,33 +423,6 @@ impl RemoteHttpClient {
         serde_json::from_slice(&resp.body)
             .with_context(|| format!("failed to decode JSON response from {endpoint}"))
     }
-
-    async fn connect_stream(&self) -> Result<Box<dyn AsyncStream>> {
-        let tcp = timeout(
-            self.connect_timeout,
-            TcpStream::connect((self.host.as_str(), self.port)),
-        )
-        .await
-        .map_err(|_| anyhow!("TCP connect to {} timed out", self.authority))?
-        .with_context(|| format!("failed to connect to {}", self.authority))?;
-
-        if self.scheme == "https" {
-            let server_name = ServerName::try_from(self.host.clone()).map_err(|_| {
-                anyhow!(
-                    "remote HTTPS host `{}` is not a valid TLS server name",
-                    self.host
-                )
-            })?;
-            let connector = TlsConnector::from(Arc::clone(&self.tls_config));
-            let tls_stream = timeout(self.connect_timeout, connector.connect(server_name, tcp))
-                .await
-                .map_err(|_| anyhow!("TLS handshake with {} timed out", self.authority))?
-                .with_context(|| format!("TLS handshake with {} failed", self.authority))?;
-            Ok(Box::new(tls_stream))
-        } else {
-            Ok(Box::new(tcp))
-        }
-    }
 }
 
 /// Extract a concise diagnostic from a non-2xx HTTP gateway response without leaking secrets.
@@ -557,59 +469,6 @@ pub fn is_loopback_host(host: &str) -> bool {
     normalized
         .parse::<IpAddr>()
         .is_ok_and(|ip| ip.is_loopback())
-}
-
-fn build_tls_client_config(ca_cert_pem: Option<&Path>) -> Result<Arc<ClientConfig>> {
-    let mut root_store = RootCertStore::empty();
-    root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-
-    if let Some(ca_path) = ca_cert_pem {
-        add_custom_ca_certs_from_pem(&mut root_store, ca_path)?;
-    }
-
-    let provider = Arc::new(default_provider());
-    let mut config = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|err| anyhow!("failed to initialize TLS protocol versions: {err}"))?
-        .with_root_certificates(root_store)
-        .with_no_client_auth();
-    config.alpn_protocols = vec![b"http/1.1".to_vec()];
-    Ok(Arc::new(config))
-}
-
-fn add_custom_ca_certs_from_pem(root_store: &mut RootCertStore, ca_path: &Path) -> Result<()> {
-    if ca_path.as_os_str().is_empty() {
-        bail!("custom CA certificate path must not be empty");
-    }
-    let pem_bytes = std::fs::read(ca_path).with_context(|| {
-        format!(
-            "failed to read custom CA certificate file `{}`",
-            ca_path.display()
-        )
-    })?;
-    let mut count = 0usize;
-    for item in CertificateDer::pem_slice_iter(&pem_bytes) {
-        let cert = item.with_context(|| {
-            format!(
-                "failed to parse PEM certificate from `{}`",
-                ca_path.display()
-            )
-        })?;
-        root_store.add(cert).map_err(|err| {
-            anyhow!(
-                "rejected invalid X.509 CA certificate in `{}`: {err}",
-                ca_path.display()
-            )
-        })?;
-        count += 1;
-    }
-    if count == 0 {
-        bail!(
-            "custom CA certificate file `{}` contained no X.509 CERTIFICATE PEM blocks",
-            ca_path.display()
-        );
-    }
-    Ok(())
 }
 
 #[cfg(test)]

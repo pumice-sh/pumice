@@ -1,0 +1,19 @@
+[package]
+name = "pumice-api"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Shared API wire DTOs, WarmSpec validation, and constant-time token hashing for Pumice."
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+keywords = ["microvm", "sandbox", "api", "pumice"]
+categories = ["data-structures"]
+
+[dependencies]
+anyhow.workspace = true
+serde = { workspace = true, features = ["derive"] }
+sha2.workspace = true
+
+[lints]
+workspace = true

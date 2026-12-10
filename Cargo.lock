@@ -1708,6 +1708,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "pumice-api"
+version = "0.8.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "sha2",
+]
+
+[[package]]
 name = "pumice-bench"
 version = "0.8.0"
 dependencies = [
@@ -1763,6 +1772,7 @@ dependencies = [
  "libc",
  "pumice-cas",
  "pumice-daemon",
+ "pumice-http",
  "pumice-hub",
  "pumice-proto",
  "rcgen",
@@ -1797,8 +1807,10 @@ dependencies = [
  "hyper",
  "hyper-util",
  "libc",
+ "pumice-api",
  "pumice-cas",
  "pumice-disk",
+ "pumice-http",
  "pumice-proto",
  "pumice-proxy",
  "pumice-s3",
@@ -1833,6 +1845,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "pumice-http"
+version = "0.8.0"
+dependencies = [
+ "anyhow",
+ "bytes",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rustls",
+ "rustls-pki-types",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "webpki-roots",
+]
+
+[[package]]
 name = "pumice-hub"
 version = "0.8.0"
 dependencies = [
@@ -1846,7 +1876,9 @@ dependencies = [
  "hyper",
  "hyper-util",
  "jsonwebtoken",
+ "pumice-api",
  "pumice-cas",
+ "pumice-http",
  "pumice-tunnel",
  "rcgen",
  "rusqlite",

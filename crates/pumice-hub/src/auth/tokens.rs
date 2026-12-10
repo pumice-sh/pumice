@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use sha2::{Digest, Sha256};
+pub use pumice_api::{constant_time_hash_eq, token_sha256};
 use uuid::Uuid;
 
 use crate::state::ApiRole;
@@ -32,25 +32,6 @@ impl fmt::Debug for MintedApiToken {
             .field("role", &self.role)
             .finish()
     }
-}
-
-/// Compute SHA-256 digest of a raw bearer token.
-#[must_use]
-pub fn token_sha256(raw: &str) -> [u8; 32] {
-    let digest = Sha256::digest(raw.as_bytes());
-    let mut out = [0_u8; 32];
-    out.copy_from_slice(&digest);
-    out
-}
-
-/// Constant-time digest comparison across fixed 32-byte SHA-256 hashes.
-#[must_use]
-pub fn constant_time_hash_eq(a: &[u8; 32], b: &[u8; 32]) -> bool {
-    let mut diff = 0_u8;
-    for (x, y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
 }
 
 /// Mint and persist a new `pm_hub_...` API token.
